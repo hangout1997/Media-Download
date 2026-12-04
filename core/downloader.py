@@ -273,7 +273,7 @@ def download_media_to_path(
                 hls_error_summary.append(f"[{host_label}] {hls_err}")
                 if c_idx == len(cand_m3u8s) - 1:
                     _log(
-                        f"多線程下載備援耗盡 ({len(hls_error_summary)} 條線路): {hls_error_summary[0]}"
+                        f"多線程下載備援耗盡 ({len(hls_error_summary)} 條線路): {' | '.join(hls_error_summary)}"
                     )
 
         is_cf_protected = (
@@ -282,8 +282,18 @@ def download_media_to_path(
             or "missav" in extra_headers.get("Origin", "")
         )
         if is_cf_protected and last_hls_err:
+            all_403_or_blocked = hls_error_summary and all(
+                ("HTTP 403" in s or "HTTP 404" in s) for s in hls_error_summary
+            )
+            in_colab = ("google.colab" in sys.modules) or os.path.isdir("/content")
+            colab_hint = (
+                "（偵測到目前於 Colab 雲端主機執行，目標 CDN 可能已封鎖資料中心 IP，建議改用本機 Mac 下載）"
+                if (in_colab and all_403_or_blocked)
+                else ""
+            )
+            summary_str = " | ".join(hls_error_summary) if hls_error_summary else str(last_hls_err)
             raise RuntimeError(
-                f"HLS 多線程下載失敗 (來源受 Cloudflare 防護，FFmpeg CLI 無法直連): {last_hls_err}"
+                f"HLS 多線程下載失敗 (共 {len(hls_error_summary)} 條線路皆無法直連){colab_hint}: {summary_str}"
             )
 
     # 3. yt-dlp 支援平台 (YouTube, Bilibili, FB, IG 等)
