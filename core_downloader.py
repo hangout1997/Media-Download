@@ -89,8 +89,10 @@ from core.http_client import (  # noqa: E402
     check_m3u8_accessible,
     cn_to_an,
     format_time,
+    is_missav_url,
     is_valid_m3u8_content,
     normalize_input_url,
+    resolve_effective_quality,
 )
 from parsers import (  # noqa: E402
     _decode_movieffm_url,
@@ -149,8 +151,10 @@ __all__ = [
     "get_ffmpeg_hls_args",
     "get_media_duration",
     "get_media_items",
+    "is_missav_url",
     "is_valid_m3u8_content",
     "normalize_input_url",
+    "resolve_effective_quality",
     "resolve_gimy_stream",
     "run_ffmpeg_with_progress",
     "unpack_dean_packer",

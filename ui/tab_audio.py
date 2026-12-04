@@ -359,7 +359,7 @@ def render_audio_tab():
                     st.info(f"📥 準備處理 {len(urls_to_process)} 個線上影片...")
                     progress_bar = st.progress(0)
                     cookies = get_session_cookies()
-                    pref_q = st.session_state.get("pref_quality", "720p")
+                    pref_q = st.session_state.get("pref_quality", "auto")
 
                     for i, url in enumerate(urls_to_process):
                         st.markdown(

@@ -15,7 +15,7 @@ from core.auth import create_temp_cookiefile, run_ytdlp_with_youtube_auth
 from core.downloader import check_any_target_file_exists, is_work_paused
 from core.ffmpeg_tools import get_ffmpeg_hls_args, get_media_duration
 from core.hls import RAMDiskSpaceExceededError
-from core.http_client import format_time, normalize_input_url
+from core.http_client import format_time, normalize_input_url, resolve_effective_quality
 from core.macos_utils import check_dir_writable, load_download_dir
 from parsers import get_media_items
 from services import gdrive_service, ramdisk_manager
@@ -127,8 +127,9 @@ def download_media(media_item, force_audio=False):
             if ("m3u8" in media_url or not force_audio)
             else 0
         )
-        pref_q = st.session_state.get("pref_quality", "720p")
-        is_720_target = (pref_q == "720p") or any(
+        pref_q = st.session_state.get("pref_quality", "auto")
+        eff_q = resolve_effective_quality(pref_q, url=media_url, media_item=media_item)
+        is_720_target = (eff_q == "720p") or any(
             k in media_url for k in ["720", "842"]
         )
         est_rate_kb = 220 if is_720_target else 420
@@ -345,8 +346,9 @@ def download_media(media_item, force_audio=False):
                         fb_cookie_str, domain=".facebook.com"
                     )
 
-                pref_q = st.session_state.get("pref_quality", "720p")
-                max_h = 720 if pref_q == "720p" else 1080
+                pref_q = st.session_state.get("pref_quality", "auto")
+                eff_q = resolve_effective_quality(pref_q, url=target_url, media_item=media_item)
+                max_h = 720 if eff_q == "720p" else 1080
                 ydl_opts = {
                     "outtmpl": f"{out_base}.%(ext)s",
                     "quiet": True,
@@ -694,9 +696,9 @@ def render_download_tab():
     with col_in2:
         st.markdown("<div style='margin-top: 4px;'></div>", unsafe_allow_html=True)
         quality_options = [
-            "🟢 標準高畫質 720p (推薦：體積 1.5~2.5GB，經典不超 3G)",
-            "🔵 最高畫質 1080p (體積 3.5~5.5GB，需充裕記憶體)",
-            "⚡ 自動智慧適配 (優先 1080p，空間不足自動降級 720p)",
+            "⚡ 智慧預設 (MissAV 720p / 其他網站 1080p)",
+            "🟢 強制 720p (所有網站優先 720p，體積 1.5~2.5GB)",
+            "🔵 強制 1080p (所有網站優先 1080p，需充裕記憶體)",
         ]
         saved_q_label = st.session_state.get("pref_quality_label", quality_options[0])
         selected_q_label = st.selectbox(
@@ -706,16 +708,16 @@ def render_download_tab():
             if saved_q_label in quality_options
             else 0,
             help=(
-                "• 🟢 720p (預設推薦)：經典輕量體積 (約 1.5~2.5GB，不超過 3G)，下載速度快一倍，在 6GB/10GB RAM Disk 零溢位極速封裝。\n"
-                "• 🔵 1080p：最高解析度細節，長片體積約 4~5.5GB。\n"
-                "• ⚡ 自動智慧適配：優先嘗試下載 1080p，若檢測到 RAM Disk 剩餘量不足以封裝，自動無縫降級為 720p，確保 100% 成功下載且零 SSD 磨損。"
+                "• ⚡ 智慧預設（推薦）：MissAV 預設 720p（體積約 1.5~2.5GB，極速零溢位），YouTube / Bilibili / 其他網站預設 1080p；若檢測到 RAM Disk 剩餘空間不足仍會自動降級 720p。\n"
+                "• 🟢 強制 720p：所有網站優先選 720p 串流，節省體積與下載時間。\n"
+                "• 🔵 強制 1080p：所有網站（含 MissAV）皆優先嘗試 1080p，長片體積約 4~5.5GB。"
             ),
         )
         st.session_state.pref_quality_label = selected_q_label
-        if "720p" in selected_q_label:
-            st.session_state.pref_quality = "720p"
-        elif "自動" in selected_q_label:
+        if selected_q_label.startswith("⚡"):
             st.session_state.pref_quality = "auto"
+        elif selected_q_label.startswith("🟢"):
+            st.session_state.pref_quality = "720p"
         else:
             st.session_state.pref_quality = "1080p"
 
@@ -950,7 +952,7 @@ def render_download_tab():
                         media_items = get_media_items(
                             url,
                             cookies=get_session_cookies(),
-                            pref_quality=st.session_state.get("pref_quality", "720p"),
+                            pref_quality=st.session_state.get("pref_quality", "auto"),
                             log_cb=st.info,
                             **get_yt_auth_kwargs(),
                         )

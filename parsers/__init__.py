@@ -4,7 +4,7 @@
 import re
 import urllib.parse
 
-from core.http_client import normalize_input_url
+from core.http_client import normalize_input_url, resolve_effective_quality
 from parsers.facebook import parse_facebook_photos
 from parsers.gimy import parse_gimy, resolve_gimy_stream
 from parsers.missav import (
@@ -19,7 +19,7 @@ from parsers.ytdlp_parser import parse_with_ytdlp
 def get_media_items(
     url,
     cookies=None,
-    pref_quality="720p",
+    pref_quality="auto",
     yt_auth_mode="auto",
     yt_cookie="",
     cached_cfb=None,
@@ -36,7 +36,7 @@ def get_media_items(
 
     # 2. MissAV
     if "missav" in url.lower():
-        return parse_missav(url, pref_quality=pref_quality)
+        return parse_missav(url, pref_quality=resolve_effective_quality(pref_quality, url=url))
 
     # 3. Facebook 貼文相片解析 (含社團首頁阻擋)
     if any(domain in url for domain in ["facebook.com", "fb.com", "fb.watch"]):
@@ -95,7 +95,7 @@ def get_media_items(
     )
 
 
-def ensure_m3u8_prefetched(items, pref_quality="720p"):
+def ensure_m3u8_prefetched(items, pref_quality="auto"):
     """在本機端預先抓取 m3u8 選單內容，免除雲端 Colab 節點受 Cloudflare 403 阻擋。"""
     if not items:
         return items
@@ -131,7 +131,8 @@ def ensure_m3u8_prefetched(items, pref_quality="720p"):
                         if sub_playlists:
                             sub_playlists.sort(key=lambda x: (x[0], x[1]), reverse=True)
                             chosen = None
-                            if pref_quality == "720p":
+                            eff_q = resolve_effective_quality(pref_quality, url=m_url, media_item=it)
+                            if eff_q == "720p":
                                 cand = [sp for sp in sub_playlists if sp[0] <= 720]
                                 if cand:
                                     chosen = cand[0]

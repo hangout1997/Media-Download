@@ -4,6 +4,8 @@
 import html as html_lib
 import re
 
+from core.http_client import resolve_effective_quality
+
 
 def extract_packer_blocks(html):
     """擷取 HTML 中所有 Dean Edwards Packer `eval(function(p,a,c,k,e,d)...)` 區塊。"""
@@ -155,7 +157,8 @@ def parse_missav(url, pref_quality="720p"):
                 )
             )
 
-            if pref_quality == "720p":
+            eff_q = resolve_effective_quality(pref_quality, url=url)
+            if eff_q == "720p":
                 if u_720:
                     m3u8_url = u_720
                     if u_1080:
@@ -204,6 +207,7 @@ def parse_missav(url, pref_quality="720p"):
         return [
             {
                 "url": m3u8_url,
+                "webpage_url": url,
                 "title": title,
                 "ext": "mp4",
                 "type": "video",

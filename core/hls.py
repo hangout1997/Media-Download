@@ -17,6 +17,7 @@ from core.http_client import (
     default_log_toast,
     format_time,
     get_global_session,
+    resolve_effective_quality,
 )
 
 
@@ -191,7 +192,7 @@ def download_fast_parallel_hls(
     toast_cb=None,
     scratch_dir=None,
     m3u8_content=None,
-    pref_quality="720p",
+    pref_quality="auto",
     abort_event=None,
     pause_event=None,
     strict_ramdisk=False,
@@ -217,6 +218,9 @@ def download_fast_parallel_hls(
             active_info["time"] = time.time()
 
     try:
+        eff_q = resolve_effective_quality(
+            pref_quality, url=m3u8_url, media_item={"headers": extra_headers or {}}
+        )
         req_headers = dict(GLOBAL_HEADERS)
         if extra_headers:
             req_headers.update(extra_headers)
@@ -325,7 +329,7 @@ def download_fast_parallel_hls(
             if sub_playlists:
                 sub_playlists.sort(key=lambda x: (x[0], x[1]), reverse=True)
                 chosen = None
-                if pref_quality == "720p":
+                if eff_q == "720p":
                     cand_720 = [sp for sp in sub_playlists if sp[0] <= 720]
                     if cand_720:
                         chosen = cand_720[0]
@@ -380,13 +384,13 @@ def download_fast_parallel_hls(
         if total_duration > 0:
             fallback_rate = (
                 (220 * 1024)
-                if (pref_quality == "720p" or any(k in m3u8_url for k in ["720", "842"]))
+                if (eff_q == "720p" or any(k in m3u8_url for k in ["720", "842"]))
                 else (420 * 1024)
             )
             est_rate = (selected_bw / 8) if selected_bw > 0 else fallback_rate
             est_needed_bytes = int(total_duration * est_rate)
         else:
-            seg_sz_mb = 1.0 if pref_quality == "720p" else 2.0
+            seg_sz_mb = 1.0 if eff_q == "720p" else 2.0
             est_needed_bytes = int(total_segments * seg_sz_mb * 1024 * 1024)
 
         is_out_on_ram = (

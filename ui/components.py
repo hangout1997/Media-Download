@@ -16,7 +16,12 @@ from core.downloader import (
 )
 from core.ffmpeg_tools import run_ffmpeg_with_progress
 from core.hls import download_fast_parallel_hls
-from core.http_client import default_log_info, format_time, normalize_input_url
+from core.http_client import (
+    default_log_info,
+    format_time,
+    normalize_input_url,
+    resolve_effective_quality,
+)
 from core.macos_utils import load_download_dir
 from parsers import ensure_m3u8_prefetched, get_media_items
 from services import colab_cli_service, gdrive_bridge, gdrive_service
@@ -112,7 +117,11 @@ def download_hls_with_st_ui(
             status_cb=_status_cb,
             toast_cb=_toast_cb,
             m3u8_content=m3u8_content,
-            pref_quality=st.session_state.get("pref_quality", "720p"),
+            pref_quality=resolve_effective_quality(
+                st.session_state.get("pref_quality", "auto"),
+                url=m3u8_url,
+                media_item={"headers": extra_headers or {}},
+            ),
             abort_event=get_abort_event(),
             pause_event=gdrive_service.get_pause_event(),
             strict_ramdisk=True,
@@ -601,7 +610,7 @@ def dispatch_and_monitor_colab_task(urls, only_audio=False):
         st.stop()
 
     cookies = get_session_cookies()
-    pref_q = st.session_state.get("pref_quality", "720p")
+    pref_q = st.session_state.get("pref_quality", "auto")
     yt_kw = get_yt_auth_kwargs()
     target_id, target_label = gdrive_service.get_target_folder()
     save_folder = target_label.strip("/") if target_label else "Download"
@@ -668,6 +677,7 @@ def dispatch_and_monitor_colab_task(urls, only_audio=False):
                 cookies=cookies,
                 token_path=gdrive_service.TOKEN_FILE,
                 skip_duplicates=st.session_state.get("gdrive_skip_dup", True),
+                pref_quality=pref_q,
                 on_progress=_on_prog,
                 on_log=_on_log,
             )

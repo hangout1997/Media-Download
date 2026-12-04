@@ -9,8 +9,10 @@ from core.http_client import (
     default_log_toast,
     format_time,
     get_global_session,
+    is_missav_url,
     is_valid_m3u8_content,
     normalize_input_url,
+    resolve_effective_quality,
 )
 from core.auth import (
     create_temp_cookiefile,
@@ -61,10 +63,12 @@ __all__ = [
     "get_ffmpeg_hls_args",
     "get_global_session",
     "get_media_duration",
+    "is_missav_url",
     "is_valid_m3u8_content",
     "is_work_paused",
     "normalize_cookies_dict",
     "normalize_input_url",
+    "resolve_effective_quality",
     "run_ffmpeg_with_progress",
     "run_ytdlp_with_youtube_auth",
 ]

@@ -245,6 +245,7 @@ def main():
     cookies = task.get("cookies") or {}
     resolved_map = task.get("resolved_map") or {}
     skip_duplicates = bool(task.get("skip_duplicates", True))
+    pref_quality = task.get("pref_quality", "auto")
 
     token_path = "/content/gdrive_token.json"
     if not os.path.exists(token_path):
@@ -273,7 +274,7 @@ def main():
 
         if not items:
             try:
-                items = cd.get_media_items(url, cookies=cookies)
+                items = cd.get_media_items(url, cookies=cookies, pref_quality=pref_quality)
             except Exception as e:
                 failed_items.append({"url": url, "error": str(e)})
                 emit("log", log=f"❌ 解析失敗: {url} ({e})")
@@ -321,6 +322,7 @@ def main():
                     cookies=cookies,
                     progress_cb=_prog,
                     scratch_dir=work_dir,
+                    pref_quality=pref_quality,
                 )
 
                 if not res_path or not os.path.exists(res_path) or os.path.getsize(res_path) == 0:
@@ -379,6 +381,7 @@ def run_media_task_via_colab_cli(
     cookies=None,
     token_path=None,
     skip_duplicates=True,
+    pref_quality="auto",
     gpu=None,
     on_progress=None,
     on_log=None,
@@ -427,6 +430,7 @@ def run_media_task_via_colab_cli(
                     "only_audio": only_audio,
                     "cookies": cookies or {},
                     "skip_duplicates": skip_duplicates,
+                    "pref_quality": pref_quality,
                 },
                 f,
                 ensure_ascii=False,

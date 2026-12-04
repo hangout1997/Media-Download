@@ -26,7 +26,7 @@ from core.ffmpeg_tools import (
     run_ffmpeg_with_progress,
 )
 from core.hls import RAMDiskSpaceExceededError, download_fast_parallel_hls
-from core.http_client import default_log_info
+from core.http_client import default_log_info, resolve_effective_quality
 from core.macos_utils import load_download_dir
 
 # ── 全域下載任務即時取消/中斷信號（防止刷新網頁遺留孤兒下載線程）───────────
@@ -181,7 +181,7 @@ def download_media_to_path(
     log_cb=None,
     ffmpeg_progress_cb=None,
     scratch_dir=None,
-    pref_quality="720p",
+    pref_quality="auto",
     yt_auth_mode="auto",
     yt_cookie="",
     cached_cfb=None,
@@ -198,6 +198,7 @@ def download_media_to_path(
     title = media_item.get("title", "media")
     media_url = media_item.get("url", "")
     media_type = media_item.get("type", "video")
+    eff_q = resolve_effective_quality(pref_quality, url=media_url, media_item=media_item)
     norm_cookies = normalize_cookies_dict(cookies)
 
     def _log(msg):
@@ -241,7 +242,7 @@ def download_media_to_path(
                     toast_cb=toast_cb,
                     scratch_dir=scratch_dir,
                     m3u8_content=m3u8_content if c_idx == 0 else None,
-                    pref_quality=pref_quality,
+                    pref_quality=eff_q,
                     abort_event=abort_event,
                     pause_event=pause_event,
                     strict_ramdisk=strict_ramdisk,
@@ -326,7 +327,7 @@ def download_media_to_path(
                 norm_cookies["fb_cookie"], domain=".facebook.com"
             )
 
-        max_h = 720 if pref_quality == "720p" else 1080
+        max_h = 720 if eff_q == "720p" else 1080
         try:
             ydl_opts = {
                 "outtmpl": f"{out_base}.%(ext)s",

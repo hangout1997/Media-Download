@@ -167,3 +167,26 @@ def check_m3u8_accessible(m3u8_url, headers=None, timeout=3.0):
         pass
 
     return False
+
+
+def is_missav_url(url="", media_item=None):
+    """判斷網址或媒體項目是否來自 MissAV / Surrit 串流。"""
+    candidates = [url or ""]
+    if isinstance(media_item, dict):
+        candidates.append(media_item.get("webpage_url") or "")
+        candidates.append(media_item.get("url") or "")
+        hdrs = media_item.get("headers") or {}
+        if isinstance(hdrs, dict):
+            candidates.append(hdrs.get("Referer") or hdrs.get("referer") or "")
+            candidates.append(hdrs.get("Origin") or hdrs.get("origin") or "")
+    combined = " ".join(str(c).lower() for c in candidates if c)
+    return "missav" in combined or "surrit" in combined
+
+
+def resolve_effective_quality(pref_quality="auto", url="", media_item=None):
+    """依使用者偏好與來源網站解析實際目標畫質：MissAV 預設 720p，其他網站預設 1080p。"""
+    if pref_quality == "720p":
+        return "720p"
+    if pref_quality == "1080p":
+        return "1080p"
+    return "720p" if is_missav_url(url=url, media_item=media_item) else "1080p"
