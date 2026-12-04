@@ -6,8 +6,10 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 import traceback
+import uuid
 import streamlit as st
 
 from core.downloader import (
@@ -599,6 +601,10 @@ def render_download_summary_report(summary_data=None):
             st.rerun()
 
 
+_COLAB_TASK_LOCK = threading.Lock()
+_COLAB_TASKS = {}
+
+
 def _run_local_fallback_to_gdrive(
     urls,
     resolved_map,
@@ -609,9 +615,11 @@ def _run_local_fallback_to_gdrive(
     pref_q,
     skip_duplicates,
     yt_kw,
-    progress_bar,
-    status_placeholder,
-    detail_placeholder,
+    progress_bar=None,
+    status_placeholder=None,
+    detail_placeholder=None,
+    on_progress=None,
+    on_status=None,
 ):
     """Colab 遭片源 CDN 封鎖 IP 時，由本機 Mac 下載並直接上傳至目標 Google Drive 資料夾。"""
     success_files = []
@@ -622,9 +630,12 @@ def _run_local_fallback_to_gdrive(
     with tempfile.TemporaryDirectory(prefix="media_dl_fallback_") as tmp_dir:
         for idx, raw_url in enumerate(urls, 1):
             url = normalize_input_url(raw_url)
-            status_placeholder.markdown(
-                f"💻 **本機備援準備中** (`[{idx}/{total_urls}]`): `{url}`"
-            )
+            if status_placeholder is not None:
+                status_placeholder.markdown(
+                    f"💻 **本機備援準備中** (`[{idx}/{total_urls}]`): `{url}`"
+                )
+            if on_status is not None:
+                on_status(f"💻 本機備援準備中 ([{idx}/{total_urls}]): {url}")
 
             items = None
             for ck in [
@@ -650,12 +661,18 @@ def _run_local_fallback_to_gdrive(
                     )
                 except Exception as e:
                     failed_items.append({"url": url, "error": str(e)})
-                    detail_placeholder.caption(f"📝 本機解析失敗: `{url}` ({e})")
+                    if detail_placeholder is not None:
+                        detail_placeholder.caption(f"📝 本機解析失敗: `{url}` ({e})")
+                    if on_status is not None:
+                        on_status(f"本機解析失敗: {url} ({e})")
                     continue
 
             if not items:
                 failed_items.append({"url": url, "error": "找不到影片串流來源"})
-                detail_placeholder.caption(f"📝 找不到影片串流來源: `{url}`")
+                if detail_placeholder is not None:
+                    detail_placeholder.caption(f"📝 找不到影片串流來源: `{url}`")
+                if on_status is not None:
+                    on_status(f"找不到影片串流來源: {url}")
                 continue
 
             for item in items:
@@ -667,28 +684,54 @@ def _run_local_fallback_to_gdrive(
 
                 if skip_duplicates and target_id and gdrive_service.find_existing_file(filename, target_id):
                     success_files.append(filename)
-                    progress_bar.progress(min(max(idx / total_urls, 0.0), 1.0))
-                    detail_placeholder.caption(f"⏭️ 雲端已存在，跳過: `{filename}`")
+                    pct_val = min(max(idx / total_urls, 0.0), 1.0)
+                    if progress_bar is not None:
+                        progress_bar.progress(pct_val)
+                    if detail_placeholder is not None:
+                        detail_placeholder.caption(f"⏭️ 雲端已存在，跳過: `{filename}`")
+                    if on_progress is not None:
+                        on_progress(filename, pct_val, 0.0, f"⏭️ 雲端已存在，跳過: {filename}")
                     continue
 
                 def _dl_prog(pct, cur_dur, tot_dur, speed_mb, speed_x):
                     overall = ((idx - 1) + min(max(float(pct), 0.0), 1.0) * 0.75) / total_urls
-                    progress_bar.progress(min(max(overall, 0.0), 1.0))
+                    clamped = min(max(overall, 0.0), 1.0)
+                    if progress_bar is not None:
+                        progress_bar.progress(clamped)
                     speed_text = f" | ⚡ {speed_mb:.2f} MB/s" if speed_mb > 0 else ""
-                    status_placeholder.markdown(
-                        f"💻 **本機下載中**: `{filename}` ({int(float(pct) * 100)}%){speed_text}"
-                    )
-                    detail_placeholder.caption(
-                        f"📝 本機備援下載 `{filename}` -> 目標 `/{save_folder}/`"
-                    )
+                    if status_placeholder is not None:
+                        status_placeholder.markdown(
+                            f"💻 **本機下載中**: `{filename}` ({int(float(pct) * 100)}%){speed_text}"
+                        )
+                    if detail_placeholder is not None:
+                        detail_placeholder.caption(
+                            f"📝 本機備援下載 `{filename}` -> 目標 `/{save_folder}/`"
+                        )
+                    if on_progress is not None:
+                        on_progress(
+                            filename,
+                            clamped,
+                            speed_mb,
+                            f"💻 本機下載中 {int(float(pct) * 100)}% -> /{save_folder}/",
+                        )
 
                 def _up_prog(pct, uploaded_bytes, total_bytes, speed_mb, eta_sec):
                     overall = ((idx - 1) + 0.75 + min(max(float(pct), 0.0), 1.0) * 0.25) / total_urls
-                    progress_bar.progress(min(max(overall, 0.0), 1.0))
+                    clamped = min(max(overall, 0.0), 1.0)
+                    if progress_bar is not None:
+                        progress_bar.progress(clamped)
                     speed_text = f" | ⚡ {speed_mb:.2f} MB/s" if speed_mb > 0 else ""
-                    status_placeholder.markdown(
-                        f"☁️ **直傳 Google Drive**: `{filename}` ({int(float(pct) * 100)}%){speed_text}"
-                    )
+                    if status_placeholder is not None:
+                        status_placeholder.markdown(
+                            f"☁️ **直傳 Google Drive**: `{filename}` ({int(float(pct) * 100)}%){speed_text}"
+                        )
+                    if on_progress is not None:
+                        on_progress(
+                            filename,
+                            clamped,
+                            speed_mb,
+                            f"☁️ 直傳 Google Drive {int(float(pct) * 100)}%",
+                        )
 
                 res_path = None
                 try:
@@ -710,12 +753,18 @@ def _run_local_fallback_to_gdrive(
                                 "error": "本機備援下載後檔案不存在或大小為 0",
                             }
                         )
-                        detail_placeholder.caption(f"❌ 本機備援下載失敗: `{filename}`")
+                        if detail_placeholder is not None:
+                            detail_placeholder.caption(f"❌ 本機備援下載失敗: `{filename}`")
+                        if on_status is not None:
+                            on_status(f"❌ 本機備援下載失敗: {filename}")
                         continue
 
-                    status_placeholder.markdown(
-                        f"☁️ **準備上傳 Google Drive**: `{filename}`"
-                    )
+                    if status_placeholder is not None:
+                        status_placeholder.markdown(
+                            f"☁️ **準備上傳 Google Drive**: `{filename}`"
+                        )
+                    if on_status is not None:
+                        on_status(f"☁️ 準備上傳 Google Drive: {filename}")
                     gdrive_service.upload_file_directly_to_gdrive(
                         res_path,
                         original_filename=filename,
@@ -724,13 +773,26 @@ def _run_local_fallback_to_gdrive(
                         skip_if_exists=skip_duplicates,
                     )
                     success_files.append(filename)
-                    progress_bar.progress(min(max(idx / total_urls, 0.0), 1.0))
-                    detail_placeholder.caption(f"✅ 本機下載並已直存雲端: `{filename}`")
+                    pct_val = min(max(idx / total_urls, 0.0), 1.0)
+                    if progress_bar is not None:
+                        progress_bar.progress(pct_val)
+                    if detail_placeholder is not None:
+                        detail_placeholder.caption(f"✅ 本機下載並已直存雲端: `{filename}`")
+                    if on_progress is not None:
+                        on_progress(
+                            filename,
+                            pct_val,
+                            0.0,
+                            f"✅ 本機下載並已直存雲端: {filename}",
+                        )
                 except Exception as e:
                     failed_items.append(
                         {"url": url, "title": filename, "error": traceback.format_exc()}
                     )
-                    detail_placeholder.caption(f"❌ 本機備援例外: `{filename}` ({e})")
+                    if detail_placeholder is not None:
+                        detail_placeholder.caption(f"❌ 本機備援例外: `{filename}` ({e})")
+                    if on_status is not None:
+                        on_status(f"❌ 本機備援例外: {filename} ({e})")
                 finally:
                     for p in {local_path, res_path}:
                         if p and os.path.exists(p):
@@ -742,25 +804,8 @@ def _run_local_fallback_to_gdrive(
     return {"success_files": success_files, "failed_items": failed_items}
 
 
-def dispatch_and_monitor_colab_task(urls, only_audio=False):
-    """將下載或音訊提取任務預解析後派送至 Google Colab Worker，並即時輪詢進度。"""
-    has_missav = any("missav" in u.lower() or "surrit" in u.lower() for u in urls)
-    if has_missav:
-        st.error(
-            "❌ **MissAV (surrit.com) 啟用 Cloudflare 嚴格機房黑名單，全面封鎖 Google Cloud 機房 IP (AS15169)！**\n\n"
-            "💡 **請切換上方「儲存目標位置」**：\n"
-            "- ☁️ **「Google Drive (本機下載自動同步)」**：由本機家用寬頻下載 (100% 免疫 403)，配合 4GB RAM Disk (零 SSD 損耗)，完成後自動上傳至 Google Drive！\n"
-            "- 📁 **「本機硬碟資料夾」**：直接下載至 Mac 本機。\n\n"
-            "*(註：YouTube、Bilibili、FB、IG、Movieffm 等未阻擋機房 IP 的平台可正常使用 Colab 雲端直存)*"
-        )
-        st.stop()
-
-    cookies = get_session_cookies()
-    pref_q = st.session_state.get("pref_quality", "auto")
-    yt_kw = get_yt_auth_kwargs()
-    target_id, target_label = gdrive_service.get_target_folder()
-    save_folder = target_label.strip("/") if target_label else "Download"
-
+def _preresolve_colab_urls(urls, cookies, pref_q, yt_kw, only_audio=False):
+    """在主執行緒快速預解析串流與選單，避免背景執行緒觸碰 Streamlit 狀態。"""
     resolved_map = {}
     with st.spinner("🔍 正在本機快速預解析串流與選單 (免疫 Cloudflare/WAF 阻擋)..."):
         for u in urls:
@@ -786,35 +831,88 @@ def dispatch_and_monitor_colab_task(urls, only_audio=False):
             except Exception as e:
                 tag = "音訊任務預解析失敗" if only_audio else "本機預解析失敗"
                 default_log_info(f"{tag}: {u}, 原因: {e}")
+    return resolved_map
 
-    noun = "音訊提取任務" if only_audio else "下載任務"
-    use_cli_mode = (
-        st.session_state.get("colab_dispatch_mode", "cli") == "cli"
-        and colab_cli_service.is_colab_cli_available()
+
+def is_colab_cli_task_running(only_audio=None):
+    """檢查目前是否有正在背景執行的 Colab CLI 任務。"""
+    task_state = st.session_state.get("colab_task_state")
+    if not task_state:
+        return False
+    if only_audio is not None and task_state.get("only_audio") != only_audio:
+        return False
+    task_id = task_state.get("task_id")
+    if not task_id:
+        return False
+    with _COLAB_TASK_LOCK:
+        task = _COLAB_TASKS.get(task_id)
+        if not task:
+            return False
+        return task.get("status") in ("running", "fallback_running")
+
+
+def start_colab_cli_background_task(urls, only_audio=False):
+    """在背景執行緒啟動 Colab CLI 任務，使 Streamlit rerun 或斷線重連不影響任務進行。"""
+    cookies = get_session_cookies()
+    pref_q = st.session_state.get("pref_quality", "auto")
+    yt_kw = get_yt_auth_kwargs()
+    target_id, target_label = gdrive_service.get_target_folder()
+    save_folder = target_label.strip("/") if target_label else "Download"
+    skip_duplicates = st.session_state.get("gdrive_skip_dup", True)
+    max_ip_retries = int(st.session_state.get("colab_ip_retries", 3))
+    auto_fallback = st.session_state.get("colab_auto_local_fallback", True)
+    token_path = gdrive_service.TOKEN_FILE
+
+    resolved_map = _preresolve_colab_urls(
+        urls, cookies=cookies, pref_q=pref_q, yt_kw=yt_kw, only_audio=only_audio
     )
 
-    if use_cli_mode:
-        st.info(f"⚡ 正在透過 **Colab CLI** 自動開機並執行 {len(urls)} 個{noun}（免開瀏覽器，完成後自動關機）...")
-        status_placeholder = st.empty()
-        progress_bar = st.progress(0.0)
-        detail_placeholder = st.empty()
-        prog_prefix = "Colab CLI 音訊進度" if only_audio else "Colab CLI 進度"
+    task_id = uuid.uuid4().hex[:10]
+    with _COLAB_TASK_LOCK:
+        _COLAB_TASKS[task_id] = {
+            "status": "running",
+            "only_audio": only_audio,
+            "item_name": "準備啟動 Colab CLI...",
+            "pct": 0.0,
+            "speed_mb": 0.0,
+            "log_msg": "正在初始化背景任務",
+            "result": None,
+            "fallback_result": None,
+            "save_folder": save_folder,
+            "target_id": target_id,
+            "error": None,
+            "url_count": len(urls),
+        }
 
-        def _on_prog(item_name, pct, speed_mb, log_msg):
-            progress_bar.progress(min(max(float(pct), 0.0), 1.0))
-            speed_text = f" | ⚡ {speed_mb:.2f} MB/s" if speed_mb > 0 else ""
-            status_placeholder.markdown(
-                f"⚡ **{prog_prefix}**: `{item_name}` ({int(pct * 100)}%){speed_text}"
-            )
+    st.session_state["colab_task_state"] = {
+        "task_id": task_id,
+        "only_audio": only_audio,
+        "save_folder": save_folder,
+        "target_id": target_id,
+    }
+
+    def _bg_prog(item_name, pct, speed_mb=0.0, log_msg=""):
+        with _COLAB_TASK_LOCK:
+            task = _COLAB_TASKS.get(task_id)
+            if task is None:
+                return
+            if item_name:
+                task["item_name"] = str(item_name)
+            task["pct"] = min(max(float(pct or 0.0), 0.0), 1.0)
+            task["speed_mb"] = float(speed_mb or 0.0)
             if log_msg:
-                detail_placeholder.caption(f"📝 最新訊息: `{log_msg}`")
+                task["log_msg"] = str(log_msg)
 
-        def _on_log(msg):
-            detail_placeholder.caption(f"📝 最新訊息: `{msg}`")
+    def _bg_log(msg):
+        if not msg:
+            return
+        with _COLAB_TASK_LOCK:
+            task = _COLAB_TASKS.get(task_id)
+            if task is not None:
+                task["log_msg"] = str(msg)
 
-        spinner_msg = "⏳ Colab CLI 雲端主機提取音訊中..." if only_audio else "⏳ Colab CLI 雲端主機下載並直傳中..."
-        skip_duplicates = st.session_state.get("gdrive_skip_dup", True)
-        with st.spinner(spinner_msg):
+    def _worker():
+        try:
             res = colab_cli_service.run_media_task_via_colab_cli(
                 urls=urls,
                 resolved_map=resolved_map,
@@ -822,80 +920,251 @@ def dispatch_and_monitor_colab_task(urls, only_audio=False):
                 target_folder_id=target_id,
                 only_audio=only_audio,
                 cookies=cookies,
-                token_path=gdrive_service.TOKEN_FILE,
+                token_path=token_path,
                 skip_duplicates=skip_duplicates,
                 pref_quality=pref_q,
-                max_ip_retries=int(st.session_state.get("colab_ip_retries", 3)),
-                on_progress=_on_prog,
-                on_log=_on_log,
+                max_ip_retries=max_ip_retries,
+                on_progress=_bg_prog,
+                on_log=_bg_log,
             )
 
-        if res.get("status") == "completed":
-            progress_bar.progress(1.0)
-            folder_link = (
-                gdrive_service.get_folder_link(target_id)
-                if target_id
-                else "https://drive.google.com/drive/my-drive"
-            )
-            st.balloons()
-            done_msg = (
-                f"🎉 Colab CLI 已全數提取完成並自動釋放 VM！音訊檔已保存在 [我的雲端硬碟 `/{save_folder}/`]({folder_link})。"
-                if only_audio
-                else f"🎉 Colab CLI 已全數下載並直傳完成（VM 已自動關閉）！檔案已保存在 [我的雲端硬碟 `/{save_folder}/`]({folder_link})。"
-            )
-            st.success(done_msg)
-            if res.get("failed_items"):
-                with st.expander(f"⚠️ 部分項目失敗 ({len(res['failed_items'])} 個)", expanded=True):
-                    st.json(res["failed_items"])
-        else:
-            if res.get("blocked_by_ip") and st.session_state.get("colab_auto_local_fallback", True):
-                st.warning(
-                    f"⚠️ Colab 雲端 IP（{', '.join(res.get('tried_ips') or ['unknown'])}）遭目標 CDN 封鎖，已自動切換為 **本機 Mac 下載並直傳 Google Drive**..."
-                )
-                with st.spinner("💻 本機備援下載並上傳 Google Drive 中..."):
-                    fb_res = _run_local_fallback_to_gdrive(
-                        urls=urls,
-                        resolved_map=resolved_map,
-                        target_id=target_id,
-                        save_folder=save_folder,
-                        only_audio=only_audio,
-                        cookies=cookies,
-                        pref_q=pref_q,
-                        skip_duplicates=skip_duplicates,
-                        yt_kw=yt_kw,
-                        progress_bar=progress_bar,
-                        status_placeholder=status_placeholder,
-                        detail_placeholder=detail_placeholder,
+            if res.get("status") == "completed":
+                with _COLAB_TASK_LOCK:
+                    task = _COLAB_TASKS[task_id]
+                    task["status"] = "completed"
+                    task["pct"] = 1.0
+                    task["result"] = res
+                    task["log_msg"] = res.get("log") or "Colab CLI 任務完成"
+            elif res.get("blocked_by_ip") and auto_fallback:
+                with _COLAB_TASK_LOCK:
+                    task = _COLAB_TASKS[task_id]
+                    task["status"] = "fallback_running"
+                    task["pct"] = 0.0
+                    task["speed_mb"] = 0.0
+                    task["result"] = res
+                    task["item_name"] = "本機 Mac 備援準備中..."
+                    task["log_msg"] = (
+                        "Colab IP 遭封鎖，自動切換本機 Mac 下載並直傳 Google Drive..."
                     )
+
+                fb_res = _run_local_fallback_to_gdrive(
+                    urls=urls,
+                    resolved_map=resolved_map,
+                    target_id=target_id,
+                    save_folder=save_folder,
+                    only_audio=only_audio,
+                    cookies=cookies,
+                    pref_q=pref_q,
+                    skip_duplicates=skip_duplicates,
+                    yt_kw=yt_kw,
+                    progress_bar=None,
+                    status_placeholder=None,
+                    detail_placeholder=None,
+                    on_progress=_bg_prog,
+                    on_status=_bg_log,
+                )
+
+                with _COLAB_TASK_LOCK:
+                    task = _COLAB_TASKS[task_id]
+                    task["fallback_result"] = fb_res
+                    if fb_res.get("success_files"):
+                        task["status"] = "completed"
+                        task["pct"] = 1.0
+                        task["log_msg"] = (
+                            f"本機備援完成 {len(fb_res['success_files'])} 個檔案"
+                        )
+                    else:
+                        task["status"] = "failed"
+                        task["log_msg"] = "本機備援下載亦全數失敗"
+            else:
+                with _COLAB_TASK_LOCK:
+                    task = _COLAB_TASKS[task_id]
+                    task["status"] = "failed"
+                    task["result"] = res
+                    task["error"] = res.get("error")
+                    task["log_msg"] = res.get("log") or "Colab CLI 執行失敗"
+        except Exception as e:
+            with _COLAB_TASK_LOCK:
+                task = _COLAB_TASKS.get(task_id)
+                if task is not None:
+                    task["status"] = "failed"
+                    task["error"] = traceback.format_exc()
+                    task["log_msg"] = str(e)
+
+    threading.Thread(target=_worker, name=f"colab_cli_{task_id}", daemon=True).start()
+    return task_id
+
+
+def render_colab_cli_task_monitor(only_audio=False):
+    """輪詢並渲染背景 Colab CLI 任務進度與結果，跨 Streamlit rerun 維持狀態。"""
+    task_state = st.session_state.get("colab_task_state")
+    if not task_state or task_state.get("only_audio") != only_audio:
+        return False
+
+    task_id = task_state.get("task_id")
+    if not task_id:
+        st.session_state.pop("colab_task_state", None)
+        return False
+
+    with _COLAB_TASK_LOCK:
+        raw_task = _COLAB_TASKS.get(task_id)
+        task = dict(raw_task) if raw_task is not None else None
+
+    if task is None:
+        st.session_state.pop("colab_task_state", None)
+        return False
+
+    status = task.get("status")
+    pct = float(task.get("pct", 0.0))
+    speed_mb = float(task.get("speed_mb", 0.0))
+    item_name = task.get("item_name", "")
+    log_msg = task.get("log_msg", "")
+    save_folder = task.get("save_folder") or task_state.get("save_folder") or "Download"
+    target_id = task.get("target_id") or task_state.get("target_id")
+    noun = "音訊提取任務" if only_audio else "下載任務"
+
+    if status in ("running", "fallback_running"):
+        with st.container(border=True):
+            if status == "fallback_running":
+                res = task.get("result") or {}
+                tried_ips = ", ".join(res.get("tried_ips") or ["unknown"])
+                st.warning(
+                    f"⚠️ Colab 雲端 IP（{tried_ips}）遭目標 CDN 封鎖，已自動切換為 **本機 Mac 下載並直傳 Google Drive**（背景執行中）..."
+                )
+                prog_prefix = "本機備援直傳進度"
+            else:
+                url_count = task.get("url_count")
+                count_str = f" {url_count} 個" if url_count else ""
+                st.info(
+                    f"⚡ 正在透過 **Colab CLI** 背景執行{count_str}{noun}（免開瀏覽器，重整或重連不中斷，完成後自動關機）..."
+                )
+                prog_prefix = "Colab CLI 音訊進度" if only_audio else "Colab CLI 進度"
+
+            st.progress(min(max(pct, 0.0), 1.0))
+            speed_text = f" | ⚡ {speed_mb:.2f} MB/s" if speed_mb > 0 else ""
+            st.markdown(
+                f"⚡ **{prog_prefix}**: `{item_name}` ({int(pct * 100)}%){speed_text}"
+            )
+            if log_msg:
+                st.caption(f"📝 最新訊息: `{log_msg}`")
+
+        time.sleep(1.0)
+        st.rerun()
+        return True
+
+    if status in ("completed", "failed"):
+        res = task.get("result") or {}
+        fb_res = task.get("fallback_result")
+        folder_link = (
+            gdrive_service.get_folder_link(target_id)
+            if target_id
+            else "https://drive.google.com/drive/my-drive"
+        )
+
+        with st.container(border=True):
+            if fb_res is not None:
+                tried_ips = ", ".join(res.get("tried_ips") or ["unknown"])
+                st.warning(
+                    f"⚠️ Colab 雲端 IP（{tried_ips}）遭目標 CDN 封鎖，已自動切換為 **本機 Mac 下載並直傳 Google Drive**。"
+                )
                 success_files = fb_res.get("success_files") or []
                 failed_items = fb_res.get("failed_items") or []
-                if success_files:
-                    progress_bar.progress(1.0)
-                    folder_link = (
-                        gdrive_service.get_folder_link(target_id)
-                        if target_id
-                        else "https://drive.google.com/drive/my-drive"
-                    )
-                    st.balloons()
+                if status == "completed" and success_files:
+                    st.progress(1.0)
+                    if not task_state.get("celebrated"):
+                        st.balloons()
+                        task_state["celebrated"] = True
                     st.success(
                         f"🎉 本機備援已完成 {len(success_files)} 個檔案下載並直傳至 [我的雲端硬碟 `/{save_folder}/`]({folder_link})！"
                     )
                     if failed_items:
-                        with st.expander(f"⚠️ 部分項目失敗 ({len(failed_items)} 個)", expanded=True):
+                        with st.expander(
+                            f"⚠️ 部分項目失敗 ({len(failed_items)} 個)", expanded=True
+                        ):
                             st.json(failed_items)
                 else:
                     st.error("❌ 本機備援下載亦全數失敗，請展開下方日誌檢查原因。")
                     if failed_items:
                         with st.expander("🔍 查看本機備援失敗詳情", expanded=True):
                             st.json(failed_items)
+                    if task.get("error"):
+                        with st.expander("🔍 查看詳細錯誤日誌", expanded=True):
+                            st.code(task["error"])
+            elif status == "completed":
+                st.progress(1.0)
+                if not task_state.get("celebrated"):
+                    st.balloons()
+                    task_state["celebrated"] = True
+                done_msg = (
+                    f"🎉 Colab CLI 已全數提取完成並自動釋放 VM！音訊檔已保存在 [我的雲端硬碟 `/{save_folder}/`]({folder_link})。"
+                    if only_audio
+                    else f"🎉 Colab CLI 已全數下載並直傳完成（VM 已自動關閉）！檔案已保存在 [我的雲端硬碟 `/{save_folder}/`]({folder_link})。"
+                )
+                st.success(done_msg)
+                if res.get("failed_items"):
+                    with st.expander(
+                        f"⚠️ 部分項目失敗 ({len(res['failed_items'])} 個)", expanded=True
+                    ):
+                        st.json(res["failed_items"])
             else:
-                st.error(f"❌ Colab CLI 執行失敗: {res.get('log', '未知錯誤')}")
-                if res.get("error"):
+                err_msg = res.get("log") or task.get("log_msg") or "未知錯誤"
+                st.error(f"❌ Colab CLI 執行失敗: {err_msg}")
+                err_detail = res.get("error") or task.get("error")
+                if err_detail:
                     with st.expander("🔍 查看詳細雲端錯誤日誌", expanded=True):
-                        st.code(res["error"])
+                        st.code(err_detail)
                 if res.get("blocked_by_ip"):
-                    st.info("💡 可勾選上方「IP 被封時自動改由本機下載並上傳 Drive」或切換至「本機資料夾」模式下載。")
-        return
+                    st.info(
+                        "💡 可勾選上方「IP 被封時自動改由本機下載並上傳 Drive」或切換至「本機資料夾」模式下載。"
+                    )
+
+            if st.button(
+                "✅ 清除任務通知",
+                key=f"clear_colab_task_{task_id}",
+                use_container_width=True,
+            ):
+                st.session_state.pop("colab_task_state", None)
+                with _COLAB_TASK_LOCK:
+                    _COLAB_TASKS.pop(task_id, None)
+                st.rerun()
+
+        return True
+
+    return False
+
+
+def dispatch_and_monitor_colab_task(urls, only_audio=False):
+    """將下載或音訊提取任務預解析後派送至 Google Colab Worker，並即時輪詢進度。"""
+    has_missav = any("missav" in u.lower() or "surrit" in u.lower() for u in urls)
+    if has_missav:
+        st.error(
+            "❌ **MissAV (surrit.com) 啟用 Cloudflare 嚴格機房黑名單，全面封鎖 Google Cloud 機房 IP (AS15169)！**\n\n"
+            "💡 **請切換上方「儲存目標位置」**：\n"
+            "- ☁️ **「Google Drive (本機下載自動同步)」**：由本機家用寬頻下載 (100% 免疫 403)，配合 4GB RAM Disk (零 SSD 損耗)，完成後自動上傳至 Google Drive！\n"
+            "- 📁 **「本機硬碟資料夾」**：直接下載至 Mac 本機。\n\n"
+            "*(註：YouTube、Bilibili、FB、IG、Movieffm 等未阻擋機房 IP 的平台可正常使用 Colab 雲端直存)*"
+        )
+        st.stop()
+
+    use_cli_mode = (
+        st.session_state.get("colab_dispatch_mode", "cli") == "cli"
+        and colab_cli_service.is_colab_cli_available()
+    )
+
+    if use_cli_mode:
+        start_colab_cli_background_task(urls, only_audio=only_audio)
+        st.rerun()
+
+    cookies = get_session_cookies()
+    pref_q = st.session_state.get("pref_quality", "auto")
+    yt_kw = get_yt_auth_kwargs()
+    target_id, target_label = gdrive_service.get_target_folder()
+    save_folder = target_label.strip("/") if target_label else "Download"
+
+    resolved_map = _preresolve_colab_urls(
+        urls, cookies=cookies, pref_q=pref_q, yt_kw=yt_kw, only_audio=only_audio
+    )
+    noun = "音訊提取任務" if only_audio else "下載任務"
 
     st.info(f"🚀 正在將 {len(urls)} 個{noun}派送至 Google Colab Worker...")
     try:

@@ -230,7 +230,11 @@ def download_media_to_path(
         for c_idx, c_url in enumerate(cand_m3u8s):
             try:
                 if c_idx > 0:
-                    _log(f"🔄 嘗試切換至備用串流線路 ({c_idx+1}/{len(cand_m3u8s)}): `{c_url}`")
+                    host_label = urllib.parse.urlparse(c_url).netloc or c_url
+                    switch_msg = f"🔄 線路 {c_idx}/{len(cand_m3u8s)} 中斷，已切換至備援線路 ({c_idx+1}/{len(cand_m3u8s)}): {host_label}"
+                    _log(switch_msg)
+                    if status_cb:
+                        status_cb(switch_msg)
                 final_out = download_fast_parallel_hls(
                     c_url,
                     out_path=out_path,

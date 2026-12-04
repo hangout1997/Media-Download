@@ -19,6 +19,8 @@ from ui.components import (
     dispatch_and_monitor_colab_task,
     finish_output_file,
     gdrive_precheck_exists,
+    is_colab_cli_task_running,
+    render_colab_cli_task_monitor,
     show_error_log_box,
 )
 from ui.state import get_session_cookies, get_yt_auth_kwargs
@@ -286,7 +288,13 @@ def render_audio_tab():
         ],
     )
 
-    if st.button("▶️ 開始提取音訊", type="primary", use_container_width=True):
+    is_audio_colab_running = is_colab_cli_task_running(only_audio=True)
+    if st.button(
+        "▶️ 開始提取音訊",
+        type="primary",
+        use_container_width=True,
+        disabled=is_audio_colab_running,
+    ):
         raw_input_path = local_video_path.strip()
         input_path = normalize_input_url(raw_input_path)
         if not input_path:
@@ -436,3 +444,5 @@ def render_audio_tab():
 
                 st.balloons()
                 st.success("🎉 所有本地提取任務處理完畢！")
+
+    render_colab_cli_task_monitor(only_audio=True)

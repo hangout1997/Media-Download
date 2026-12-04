@@ -23,7 +23,9 @@ from ui.components import (
     dispatch_and_monitor_colab_task,
     download_hls_with_st_ui,
     gdrive_precheck_exists,
+    is_colab_cli_task_running,
     mark_and_finish_output_file,
+    render_colab_cli_task_monitor,
     render_download_summary_report,
     run_ffmpeg_with_st_ui,
     show_error_log_box,
@@ -782,7 +784,9 @@ def render_download_tab():
     if len(current_urls) > 0:
         st.caption(f"ℹ️ 已輸入 **{len(current_urls)}** 個網址。")
 
-    is_batch_active = st.session_state.get("is_video_batch_running", False)
+    is_batch_active = st.session_state.get(
+        "is_video_batch_running", False
+    ) or is_colab_cli_task_running(only_audio=False)
     btn_video = st.button(
         "⬇️ 開始批次下載影片",
         type="primary",
@@ -976,6 +980,8 @@ def render_download_tab():
                 st.session_state[f"stage_{url}"] = "COMPLETED"
                 st.session_state.video_batch_idx = idx + 1
                 st.rerun()
+
+    render_colab_cli_task_monitor(only_audio=False)
 
     if not st.session_state.get("is_video_batch_running", False):
         render_download_summary_report()

@@ -425,6 +425,14 @@ def main():
                     log=f"下載中 {int(pct * 100)}% ({speed_mb:.2f} MB/s)",
                 )
 
+            def _status_cb(msg):
+                emit(
+                    "status",
+                    current_item=filename,
+                    pct=((idx - 1) + 0.01) / total_urls,
+                    log=msg,
+                )
+
             res_path = None
             try:
                 res_path = cd.download_media_to_path(
@@ -433,6 +441,7 @@ def main():
                     force_audio=only_audio,
                     cookies=cookies,
                     progress_cb=_prog,
+                    status_cb=_status_cb,
                     scratch_dir=work_dir,
                     pref_quality=pref_quality,
                 )
