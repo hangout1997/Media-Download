@@ -497,7 +497,7 @@ def run_media_task_via_colab_cli(
     gpu=None,
     on_progress=None,
     on_log=None,
-    max_ip_retries=2,
+    max_ip_retries=3,
 ):
     """
     透過 `google-colab-cli` 建立臨時 Colab VM、執行下載並直傳 Google Drive，最後保證釋放 VM。

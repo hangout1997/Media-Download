@@ -825,7 +825,7 @@ def dispatch_and_monitor_colab_task(urls, only_audio=False):
                 token_path=gdrive_service.TOKEN_FILE,
                 skip_duplicates=skip_duplicates,
                 pref_quality=pref_q,
-                max_ip_retries=int(st.session_state.get("colab_ip_retries", 2)),
+                max_ip_retries=int(st.session_state.get("colab_ip_retries", 3)),
                 on_progress=_on_prog,
                 on_log=_on_log,
             )

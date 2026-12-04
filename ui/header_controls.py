@@ -274,7 +274,7 @@ def render_header_controls():
                         st.session_state.colab_usage_cache = colab_cli_service.get_colab_usage()
                         st.rerun()
 
-                st.session_state.setdefault("colab_ip_retries", 2)
+                st.session_state.setdefault("colab_ip_retries", 3)
                 st.session_state.setdefault("colab_auto_local_fallback", True)
                 opt_col1, opt_col2 = st.columns([2, 3])
                 with opt_col1:
