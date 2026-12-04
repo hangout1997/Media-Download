@@ -360,7 +360,13 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as _exc:
+        emit("failed", log=f"Colab 雲端執行失敗: {_exc}", error=traceback.format_exc())
+        sys.exit(1)
 '''
 
 
@@ -435,7 +441,10 @@ def run_media_task_via_colab_cli(
         if gpu:
             new_cmd.extend(["--gpu", gpu])
         _emit_prog(f"啟動 Colab 雲端主機 ({session_name})...", 0.03, 0.0, f"執行: {' '.join(new_cmd)}")
-        res_new = subprocess.run(new_cmd, capture_output=True, text=True, timeout=180, env=_colab_env())
+        try:
+            res_new = subprocess.run(new_cmd, capture_output=True, text=True, timeout=180, env=_colab_env())
+        except subprocess.TimeoutExpired:
+            return {"status": "failed", "log": "啟動 Colab VM 超時", "error": "執行 `colab new` 超過 180 秒未回應"}
         if res_new.returncode != 0:
             err_msg = (res_new.stderr or res_new.stdout or "").strip()
             return {"status": "failed", "log": "啟動 Colab VM 失敗", "error": err_msg}
@@ -448,13 +457,16 @@ def run_media_task_via_colab_cli(
             (payload_path, "/content/task_payload.json"),
             (token_path, "/content/gdrive_token.json"),
         ]:
-            res_up = subprocess.run(
-                [colab_bin, "upload", "-s", session_name, local_f, remote_f],
-                capture_output=True,
-                text=True,
-                timeout=120,
-                env=_colab_env(),
-            )
+            try:
+                res_up = subprocess.run(
+                    [colab_bin, "upload", "-s", session_name, local_f, remote_f],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    env=_colab_env(),
+                )
+            except subprocess.TimeoutExpired:
+                return {"status": "failed", "log": f"上傳 {os.path.basename(local_f)} 超時", "error": "執行 `colab upload` 超過 120 秒未回應"}
             if res_up.returncode != 0:
                 err_msg = (res_up.stderr or res_up.stdout or "").strip()
                 return {"status": "failed", "log": f"上傳 {os.path.basename(local_f)} 失敗", "error": err_msg}
@@ -482,8 +494,8 @@ def run_media_task_via_colab_cli(
                     if ev_type == "status":
                         _emit_prog(
                             ev.get("current_item", ""),
-                            float(ev.get("pct", 0.0)),
-                            float(ev.get("speed_mb", 0.0)),
+                            float(ev.get("pct") or 0.0),
+                            float(ev.get("speed_mb") or 0.0),
                             ev.get("log", ""),
                         )
                     elif ev_type == "log":
@@ -506,13 +518,17 @@ def run_media_task_via_colab_cli(
         ret_code = proc.wait()
         if final_result:
             return final_result
-        if ret_code == 0:
-            return {"status": "completed", "success_files": [], "failed_items": [], "log": "Colab 執行完畢", "error": ""}
         return {
             "status": "failed",
-            "log": f"Colab 遠端執行異常 (exit={ret_code})",
+            "log": (
+                f"Colab 遠端執行異常 (exit={ret_code})"
+                if ret_code != 0
+                else "Colab 遠端執行未回傳完成事件（可能發生未預期中斷或例外）"
+            ),
             "error": "\n".join(raw_logs[-80:]),
         }
+    except Exception as e:
+        return {"status": "failed", "log": f"Colab CLI 派發過程發生例外: {e}", "error": str(e)}
     finally:
         if session_created:
             try:
