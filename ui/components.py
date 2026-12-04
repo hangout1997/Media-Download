@@ -3,13 +3,16 @@
 
 import gc
 import os
+import re
 import shutil
+import tempfile
 import time
 import traceback
 import streamlit as st
 
 from core.downloader import (
     check_any_target_file_exists,
+    download_media_to_path,
     get_abort_event,
     get_active_download_info,
     get_active_download_lock,
@@ -596,6 +599,149 @@ def render_download_summary_report(summary_data=None):
             st.rerun()
 
 
+def _run_local_fallback_to_gdrive(
+    urls,
+    resolved_map,
+    target_id,
+    save_folder,
+    only_audio,
+    cookies,
+    pref_q,
+    skip_duplicates,
+    yt_kw,
+    progress_bar,
+    status_placeholder,
+    detail_placeholder,
+):
+    """Colab 遭片源 CDN 封鎖 IP 時，由本機 Mac 下載並直接上傳至目標 Google Drive 資料夾。"""
+    success_files = []
+    failed_items = []
+    total_urls = max(len(urls), 1)
+    yt_kwargs = yt_kw or {}
+
+    with tempfile.TemporaryDirectory(prefix="media_dl_fallback_") as tmp_dir:
+        for idx, raw_url in enumerate(urls, 1):
+            url = normalize_input_url(raw_url)
+            status_placeholder.markdown(
+                f"💻 **本機備援準備中** (`[{idx}/{total_urls}]`): `{url}`"
+            )
+
+            items = None
+            for ck in [
+                raw_url,
+                url,
+                raw_url.rstrip("/"),
+                raw_url.rstrip("/") + "/",
+                url.rstrip("/"),
+                url.rstrip("/") + "/",
+            ]:
+                if ck in resolved_map:
+                    items = resolved_map[ck]
+                    break
+
+            if not items:
+                try:
+                    items = get_media_items(
+                        url,
+                        cookies=cookies,
+                        pref_quality=pref_q,
+                        log_cb=default_log_info,
+                        **yt_kwargs,
+                    )
+                except Exception as e:
+                    failed_items.append({"url": url, "error": str(e)})
+                    detail_placeholder.caption(f"📝 本機解析失敗: `{url}` ({e})")
+                    continue
+
+            if not items:
+                failed_items.append({"url": url, "error": "找不到影片串流來源"})
+                detail_placeholder.caption(f"📝 找不到影片串流來源: `{url}`")
+                continue
+
+            for item in items:
+                title = item.get("title", "video")
+                clean_title = re.sub(r'[\/\\:\*\?"<>\|]', "_", title).strip() or "video"
+                ext = "mp3" if only_audio else item.get("ext", "mp4")
+                filename = f"{clean_title}.{ext}"
+                local_path = os.path.join(tmp_dir, filename)
+
+                if skip_duplicates and target_id and gdrive_service.find_existing_file(filename, target_id):
+                    success_files.append(filename)
+                    progress_bar.progress(min(max(idx / total_urls, 0.0), 1.0))
+                    detail_placeholder.caption(f"⏭️ 雲端已存在，跳過: `{filename}`")
+                    continue
+
+                def _dl_prog(pct, cur_dur, tot_dur, speed_mb, speed_x):
+                    overall = ((idx - 1) + min(max(float(pct), 0.0), 1.0) * 0.75) / total_urls
+                    progress_bar.progress(min(max(overall, 0.0), 1.0))
+                    speed_text = f" | ⚡ {speed_mb:.2f} MB/s" if speed_mb > 0 else ""
+                    status_placeholder.markdown(
+                        f"💻 **本機下載中**: `{filename}` ({int(float(pct) * 100)}%){speed_text}"
+                    )
+                    detail_placeholder.caption(
+                        f"📝 本機備援下載 `{filename}` -> 目標 `/{save_folder}/`"
+                    )
+
+                def _up_prog(pct, uploaded_bytes, total_bytes, speed_mb, eta_sec):
+                    overall = ((idx - 1) + 0.75 + min(max(float(pct), 0.0), 1.0) * 0.25) / total_urls
+                    progress_bar.progress(min(max(overall, 0.0), 1.0))
+                    speed_text = f" | ⚡ {speed_mb:.2f} MB/s" if speed_mb > 0 else ""
+                    status_placeholder.markdown(
+                        f"☁️ **直傳 Google Drive**: `{filename}` ({int(float(pct) * 100)}%){speed_text}"
+                    )
+
+                res_path = None
+                try:
+                    res_path = download_media_to_path(
+                        item,
+                        out_path=local_path,
+                        force_audio=only_audio,
+                        cookies=cookies,
+                        progress_cb=_dl_prog,
+                        scratch_dir=tmp_dir,
+                        pref_quality=pref_q,
+                        **yt_kwargs,
+                    )
+                    if not res_path or not os.path.exists(res_path) or os.path.getsize(res_path) == 0:
+                        failed_items.append(
+                            {
+                                "url": url,
+                                "title": filename,
+                                "error": "本機備援下載後檔案不存在或大小為 0",
+                            }
+                        )
+                        detail_placeholder.caption(f"❌ 本機備援下載失敗: `{filename}`")
+                        continue
+
+                    status_placeholder.markdown(
+                        f"☁️ **準備上傳 Google Drive**: `{filename}`"
+                    )
+                    gdrive_service.upload_file_directly_to_gdrive(
+                        res_path,
+                        original_filename=filename,
+                        progress_callback=_up_prog,
+                        folder_id=target_id,
+                        skip_if_exists=skip_duplicates,
+                    )
+                    success_files.append(filename)
+                    progress_bar.progress(min(max(idx / total_urls, 0.0), 1.0))
+                    detail_placeholder.caption(f"✅ 本機下載並已直存雲端: `{filename}`")
+                except Exception as e:
+                    failed_items.append(
+                        {"url": url, "title": filename, "error": traceback.format_exc()}
+                    )
+                    detail_placeholder.caption(f"❌ 本機備援例外: `{filename}` ({e})")
+                finally:
+                    for p in {local_path, res_path}:
+                        if p and os.path.exists(p):
+                            try:
+                                os.remove(p)
+                            except Exception:
+                                pass
+
+    return {"success_files": success_files, "failed_items": failed_items}
+
+
 def dispatch_and_monitor_colab_task(urls, only_audio=False):
     """將下載或音訊提取任務預解析後派送至 Google Colab Worker，並即時輪詢進度。"""
     has_missav = any("missav" in u.lower() or "surrit" in u.lower() for u in urls)
@@ -667,6 +813,7 @@ def dispatch_and_monitor_colab_task(urls, only_audio=False):
             detail_placeholder.caption(f"📝 最新訊息: `{msg}`")
 
         spinner_msg = "⏳ Colab CLI 雲端主機提取音訊中..." if only_audio else "⏳ Colab CLI 雲端主機下載並直傳中..."
+        skip_duplicates = st.session_state.get("gdrive_skip_dup", True)
         with st.spinner(spinner_msg):
             res = colab_cli_service.run_media_task_via_colab_cli(
                 urls=urls,
@@ -676,8 +823,9 @@ def dispatch_and_monitor_colab_task(urls, only_audio=False):
                 only_audio=only_audio,
                 cookies=cookies,
                 token_path=gdrive_service.TOKEN_FILE,
-                skip_duplicates=st.session_state.get("gdrive_skip_dup", True),
+                skip_duplicates=skip_duplicates,
                 pref_quality=pref_q,
+                max_ip_retries=int(st.session_state.get("colab_ip_retries", 2)),
                 on_progress=_on_prog,
                 on_log=_on_log,
             )
@@ -700,10 +848,53 @@ def dispatch_and_monitor_colab_task(urls, only_audio=False):
                 with st.expander(f"⚠️ 部分項目失敗 ({len(res['failed_items'])} 個)", expanded=True):
                     st.json(res["failed_items"])
         else:
-            st.error(f"❌ Colab CLI 執行失敗: {res.get('log', '未知錯誤')}")
-            if res.get("error"):
-                with st.expander("🔍 查看詳細雲端錯誤日誌", expanded=True):
-                    st.code(res["error"])
+            if res.get("blocked_by_ip") and st.session_state.get("colab_auto_local_fallback", True):
+                st.warning(
+                    f"⚠️ Colab 雲端 IP（{', '.join(res.get('tried_ips') or ['unknown'])}）遭目標 CDN 封鎖，已自動切換為 **本機 Mac 下載並直傳 Google Drive**..."
+                )
+                with st.spinner("💻 本機備援下載並上傳 Google Drive 中..."):
+                    fb_res = _run_local_fallback_to_gdrive(
+                        urls=urls,
+                        resolved_map=resolved_map,
+                        target_id=target_id,
+                        save_folder=save_folder,
+                        only_audio=only_audio,
+                        cookies=cookies,
+                        pref_q=pref_q,
+                        skip_duplicates=skip_duplicates,
+                        yt_kw=yt_kw,
+                        progress_bar=progress_bar,
+                        status_placeholder=status_placeholder,
+                        detail_placeholder=detail_placeholder,
+                    )
+                success_files = fb_res.get("success_files") or []
+                failed_items = fb_res.get("failed_items") or []
+                if success_files:
+                    progress_bar.progress(1.0)
+                    folder_link = (
+                        gdrive_service.get_folder_link(target_id)
+                        if target_id
+                        else "https://drive.google.com/drive/my-drive"
+                    )
+                    st.balloons()
+                    st.success(
+                        f"🎉 本機備援已完成 {len(success_files)} 個檔案下載並直傳至 [我的雲端硬碟 `/{save_folder}/`]({folder_link})！"
+                    )
+                    if failed_items:
+                        with st.expander(f"⚠️ 部分項目失敗 ({len(failed_items)} 個)", expanded=True):
+                            st.json(failed_items)
+                else:
+                    st.error("❌ 本機備援下載亦全數失敗，請展開下方日誌檢查原因。")
+                    if failed_items:
+                        with st.expander("🔍 查看本機備援失敗詳情", expanded=True):
+                            st.json(failed_items)
+            else:
+                st.error(f"❌ Colab CLI 執行失敗: {res.get('log', '未知錯誤')}")
+                if res.get("error"):
+                    with st.expander("🔍 查看詳細雲端錯誤日誌", expanded=True):
+                        st.code(res["error"])
+                if res.get("blocked_by_ip"):
+                    st.info("💡 可勾選上方「IP 被封時自動改由本機下載並上傳 Drive」或切換至「本機資料夾」模式下載。")
         return
 
     st.info(f"🚀 正在將 {len(urls)} 個{noun}派送至 Google Colab Worker...")

@@ -115,6 +115,7 @@ def _build_code_bundle(tar_path):
 
 
 _REMOTE_RUNNER_CODE = r'''# -*- coding: utf-8 -*-
+import concurrent.futures
 import importlib
 import json
 import os
@@ -126,6 +127,7 @@ import tarfile
 import tempfile
 import traceback
 import types
+import urllib.request
 
 EVENT_PREFIX = "@@COLAB_EVENT@@"
 
@@ -133,6 +135,89 @@ EVENT_PREFIX = "@@COLAB_EVENT@@"
 def emit(event_type, **kwargs):
     payload = {"type": event_type, **kwargs}
     print(EVENT_PREFIX + json.dumps(payload, ensure_ascii=False), flush=True)
+
+
+def get_public_ip():
+    """查詢目前 Colab VM 的對外 IP 位址。"""
+    for endpoint in ("https://api.ipify.org", "https://ifconfig.me/ip", "https://icanhazip.com"):
+        try:
+            req = urllib.request.Request(endpoint, headers={"User-Agent": "curl/8.0"})
+            with urllib.request.urlopen(req, timeout=4) as resp:
+                ip = resp.read().decode("utf-8", errors="ignore").strip()
+                if ip:
+                    return ip
+        except Exception:
+            continue
+    return "unknown"
+
+
+def preflight_check(items, only_audio=False):
+    """對首筆 m3u8 項目與其備援線路進行並發連通性探測，偵測 Colab VM IP 是否遭來源 CDN 封鎖。"""
+    if only_audio or not items:
+        return True, ""
+    first_url = items[0].get("url") or ""
+    if "m3u8" not in first_url.lower():
+        return True, ""
+
+    raw_cands = [first_url] + list(items[0].get("backup_urls") or [])
+    cands = []
+    seen = set()
+    for u in raw_cands:
+        if u and isinstance(u, str) and u not in seen:
+            seen.add(u)
+            cands.append(u)
+    if not cands:
+        return True, ""
+
+    hdrs = dict(items[0].get("headers") or {})
+    hdrs_no_ref = {k: v for k, v in hdrs.items() if k.lower() not in ("referer", "origin")}
+
+    def _is_m3u8(resp):
+        if getattr(resp, "status_code", None) != 200:
+            return False
+        txt = (getattr(resp, "text", None) or "")[:200]
+        return "#EXTM3U" in txt or "#EXT-X-" in txt
+
+    def _probe(u):
+        last_err = None
+        try:
+            from curl_cffi import requests as cf_req
+
+            r = cf_req.get(u, headers=hdrs, impersonate="chrome124", timeout=8)
+            if _is_m3u8(r):
+                return (u, True, r.status_code, "ok")
+            if r.status_code == 403 and hdrs_no_ref != hdrs:
+                r2 = cf_req.get(u, headers=hdrs_no_ref, impersonate="chrome124", timeout=8)
+                if _is_m3u8(r2):
+                    return (u, True, r2.status_code, "ok")
+                return (u, False, r2.status_code, f"HTTP {r2.status_code}")
+            return (u, False, r.status_code, f"HTTP {r.status_code}")
+        except Exception as e:
+            last_err = str(e)
+
+        try:
+            import requests
+
+            r = requests.get(u, headers=hdrs, timeout=8)
+            if _is_m3u8(r):
+                return (u, True, r.status_code, "ok")
+            if r.status_code == 403 and hdrs_no_ref != hdrs:
+                r2 = requests.get(u, headers=hdrs_no_ref, timeout=8)
+                if _is_m3u8(r2):
+                    return (u, True, r2.status_code, "ok")
+                return (u, False, r2.status_code, f"HTTP {r2.status_code}")
+            return (u, False, r.status_code, f"HTTP {r.status_code}")
+        except Exception as e2:
+            return (u, False, None, f"err: {last_err or e2}")
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(cands))) as executor:
+        results = list(executor.map(_probe, cands))
+
+    diag = "; ".join(f"{u}: {msg}" for u, _, _, msg in results)
+    if any(ok_flag for _, ok_flag, _, _ in results):
+        return True, diag
+    all_blocked = all(status in (403, 404) for _, _, status, _ in results)
+    return (not all_blocked), diag
 
 
 def install_deps():
@@ -271,6 +356,9 @@ def main():
     work_dir = "/content/media_dl_work"
     os.makedirs(work_dir, exist_ok=True)
 
+    vm_ip = get_public_ip()
+    emit("log", log=f"🌐 Colab VM 外網 IP: {vm_ip}")
+
     success_files = []
     failed_items = []
     total_urls = max(len(urls), 1)
@@ -297,6 +385,17 @@ def main():
             failed_items.append({"url": url, "error": "找不到影片串流來源"})
             emit("log", log=f"❌ 找不到影片串流來源: {url}")
             continue
+
+        if idx == 1:
+            ok, diag = preflight_check(items, only_audio=only_audio)
+            if not ok:
+                emit(
+                    "ip_blocked",
+                    vm_ip=vm_ip,
+                    log=f"Colab VM ({vm_ip}) 遭來源 CDN 封鎖（全部線路回傳 403/404）",
+                    error=diag,
+                )
+                sys.exit(2)
 
         for item in items:
             title = item.get("title", "video")
@@ -398,23 +497,35 @@ def run_media_task_via_colab_cli(
     gpu=None,
     on_progress=None,
     on_log=None,
+    max_ip_retries=2,
 ):
     """
     透過 `google-colab-cli` 建立臨時 Colab VM、執行下載並直傳 Google Drive，最後保證釋放 VM。
-    回傳 dict: {"status": "completed"|"failed", "success_files": [...], "failed_items": [...], "log": str, "error": str}
+    若偵測到 Colab VM IP 遭來源 CDN 封鎖，會自動釋放並換機重抽新 IP 重試（最多 max_ip_retries 次）。
+    回傳 dict: {"status": "completed"|"failed", "success_files": [...], "failed_items": [...], "log": str, "error": str, "blocked_by_ip": bool, "tried_ips": [...]}
     """
+    tried_ips = []
+    max_retries = max(0, min(int(max_ip_retries or 0), 5))
+
     colab_bin = find_colab_bin()
     if not colab_bin:
-        return {"status": "failed", "log": "找不到 colab CLI", "error": "請先執行 `uv tool install google-colab-cli`"}
+        return {
+            "status": "failed",
+            "log": "找不到 colab CLI",
+            "error": "請先執行 `uv tool install google-colab-cli`",
+            "blocked_by_ip": False,
+            "tried_ips": tried_ips,
+        }
 
     if not token_path or not os.path.exists(token_path):
         return {
             "status": "failed",
             "log": "缺少 Google Drive 授權 Token",
             "error": "請先在上方完成 Google Drive 授權登入，才能讓 Colab VM 直存檔案。",
+            "blocked_by_ip": False,
+            "tried_ips": tried_ips,
         }
 
-    session_name = f"media_dl_{uuid.uuid4().hex[:6]}"
     tmp_dir = tempfile.mkdtemp(prefix="colab_cli_media_")
 
     def _emit_log(msg):
@@ -425,9 +536,8 @@ def run_media_task_via_colab_cli(
         if on_progress:
             on_progress(item, pct, speed_mb, log)
 
-    session_created = False
     try:
-        # 1. 準備打包檔與 payload
+        # 1. 準備打包檔與 payload（跨重試共用）
         _emit_prog("打包本機核心引擎...", 0.01, 0.0, "正在打包 core_downloader 與任務清單")
         bundle_path = os.path.join(tmp_dir, "media_dl_pkg.tar.gz")
         _build_code_bundle(bundle_path)
@@ -453,109 +563,187 @@ def run_media_task_via_colab_cli(
         with open(runner_path, "w", encoding="utf-8") as f:
             f.write(_REMOTE_RUNNER_CODE)
 
-        # 2. 開啟 Colab Session
-        new_cmd = [colab_bin, "new", "-s", session_name]
-        if gpu:
-            new_cmd.extend(["--gpu", gpu])
-        _emit_prog(f"啟動 Colab 雲端主機 ({session_name})...", 0.03, 0.0, f"執行: {' '.join(new_cmd)}")
-        try:
-            res_new = subprocess.run(new_cmd, capture_output=True, text=True, timeout=180, env=_colab_env())
-        except subprocess.TimeoutExpired:
-            return {"status": "failed", "log": "啟動 Colab VM 超時", "error": "執行 `colab new` 超過 180 秒未回應"}
-        if res_new.returncode != 0:
-            err_msg = (res_new.stderr or res_new.stdout or "").strip()
-            return {"status": "failed", "log": "啟動 Colab VM 失敗", "error": err_msg}
-        session_created = True
+        for attempt in range(max_retries + 1):
+            session_name = f"media_dl_{uuid.uuid4().hex[:6]}"
+            session_created = False
+            ip_blocked_ev = None
+            final_result = None
+            ret_code = None
+            raw_logs = []
 
-        # 3. 上傳程式包、任務設定與 Drive Token
-        _emit_prog("上傳任務與授權至 Colab VM...", 0.05, 0.0, "同步 core_downloader 與設定檔")
-        for local_f, remote_f in [
-            (bundle_path, "/content/media_dl_pkg.tar.gz"),
-            (payload_path, "/content/task_payload.json"),
-            (token_path, "/content/gdrive_token.json"),
-        ]:
             try:
-                res_up = subprocess.run(
-                    [colab_bin, "upload", "-s", session_name, local_f, remote_f],
-                    capture_output=True,
+                # 2. 開啟 Colab Session
+                new_cmd = [colab_bin, "new", "-s", session_name]
+                if gpu:
+                    new_cmd.extend(["--gpu", gpu])
+                _emit_prog(f"啟動 Colab 雲端主機 ({session_name})...", 0.03, 0.0, f"執行: {' '.join(new_cmd)}")
+                try:
+                    res_new = subprocess.run(new_cmd, capture_output=True, text=True, timeout=180, env=_colab_env())
+                except subprocess.TimeoutExpired:
+                    return {
+                        "status": "failed",
+                        "log": "啟動 Colab VM 超時",
+                        "error": "執行 `colab new` 超過 180 秒未回應",
+                        "blocked_by_ip": False,
+                        "tried_ips": tried_ips,
+                    }
+                if res_new.returncode != 0:
+                    err_msg = (res_new.stderr or res_new.stdout or "").strip()
+                    return {
+                        "status": "failed",
+                        "log": "啟動 Colab VM 失敗",
+                        "error": err_msg,
+                        "blocked_by_ip": False,
+                        "tried_ips": tried_ips,
+                    }
+                session_created = True
+
+                # 3. 上傳程式包、任務設定與 Drive Token
+                _emit_prog("上傳任務與授權至 Colab VM...", 0.05, 0.0, "同步 core_downloader 與設定檔")
+                for local_f, remote_f in [
+                    (bundle_path, "/content/media_dl_pkg.tar.gz"),
+                    (payload_path, "/content/task_payload.json"),
+                    (token_path, "/content/gdrive_token.json"),
+                ]:
+                    try:
+                        res_up = subprocess.run(
+                            [colab_bin, "upload", "-s", session_name, local_f, remote_f],
+                            capture_output=True,
+                            text=True,
+                            timeout=120,
+                            env=_colab_env(),
+                        )
+                    except subprocess.TimeoutExpired:
+                        return {
+                            "status": "failed",
+                            "log": f"上傳 {os.path.basename(local_f)} 超時",
+                            "error": "執行 `colab upload` 超過 120 秒未回應",
+                            "blocked_by_ip": False,
+                            "tried_ips": tried_ips,
+                        }
+                    if res_up.returncode != 0:
+                        err_msg = (res_up.stderr or res_up.stdout or "").strip()
+                        return {
+                            "status": "failed",
+                            "log": f"上傳 {os.path.basename(local_f)} 失敗",
+                            "error": err_msg,
+                            "blocked_by_ip": False,
+                            "tried_ips": tried_ips,
+                        }
+
+                # 4. 遠端執行並即時串流進度
+                _emit_prog("Colab VM 開始執行下載任務...", 0.08, 0.0, "遠端執行中")
+                proc = subprocess.Popen(
+                    [colab_bin, "exec", "-s", session_name, "--timeout", "1800", "-f", runner_path],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
                     text=True,
-                    timeout=120,
+                    bufsize=1,
                     env=_colab_env(),
                 )
-            except subprocess.TimeoutExpired:
-                return {"status": "failed", "log": f"上傳 {os.path.basename(local_f)} 超時", "error": "執行 `colab upload` 超過 120 秒未回應"}
-            if res_up.returncode != 0:
-                err_msg = (res_up.stderr or res_up.stdout or "").strip()
-                return {"status": "failed", "log": f"上傳 {os.path.basename(local_f)} 失敗", "error": err_msg}
 
-        # 4. 遠端執行並即時串流進度
-        _emit_prog("Colab VM 開始執行下載任務...", 0.08, 0.0, "遠端執行中")
-        proc = subprocess.Popen(
-            [colab_bin, "exec", "-s", session_name, "--timeout", "1800", "-f", runner_path],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-            env=_colab_env(),
-        )
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    line = line.rstrip("\r\n")
+                    if line.startswith(EVENT_PREFIX):
+                        try:
+                            ev = json.loads(line[len(EVENT_PREFIX) :])
+                            ev_type = ev.get("type")
+                            if ev_type == "status":
+                                _emit_prog(
+                                    ev.get("current_item", ""),
+                                    float(ev.get("pct") or 0.0),
+                                    float(ev.get("speed_mb") or 0.0),
+                                    ev.get("log", ""),
+                                )
+                            elif ev_type == "log":
+                                _emit_log(ev.get("log", ""))
+                            elif ev_type == "ip_blocked":
+                                ip_blocked_ev = ev
+                                vm_ip = ev.get("vm_ip")
+                                if vm_ip:
+                                    tried_ips.append(vm_ip)
+                                if ev.get("log"):
+                                    _emit_log(ev.get("log"))
+                            elif ev_type in ("completed", "failed"):
+                                final_result = {
+                                    "status": ev_type,
+                                    "success_files": ev.get("success_files", []),
+                                    "failed_items": ev.get("failed_items", []),
+                                    "log": ev.get("log", ""),
+                                    "error": ev.get("error", ""),
+                                }
+                        except Exception:
+                            raw_logs.append(line)
+                    else:
+                        raw_logs.append(line)
+                        if line.strip():
+                            _emit_log(line.strip())
 
-        final_result = None
-        raw_logs = []
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            line = line.rstrip("\r\n")
-            if line.startswith(EVENT_PREFIX):
-                try:
-                    ev = json.loads(line[len(EVENT_PREFIX) :])
-                    ev_type = ev.get("type")
-                    if ev_type == "status":
-                        _emit_prog(
-                            ev.get("current_item", ""),
-                            float(ev.get("pct") or 0.0),
-                            float(ev.get("speed_mb") or 0.0),
-                            ev.get("log", ""),
+                ret_code = proc.wait()
+            except Exception as e:
+                return {
+                    "status": "failed",
+                    "log": f"Colab CLI 派發過程發生例外: {e}",
+                    "error": str(e),
+                    "blocked_by_ip": False,
+                    "tried_ips": tried_ips,
+                }
+            finally:
+                if session_created:
+                    try:
+                        subprocess.run(
+                            [colab_bin, "stop", "-s", session_name],
+                            capture_output=True,
+                            text=True,
+                            timeout=60,
+                            env=_colab_env(),
                         )
-                    elif ev_type == "log":
-                        _emit_log(ev.get("log", ""))
-                    elif ev_type in ("completed", "failed"):
-                        final_result = {
-                            "status": ev_type,
-                            "success_files": ev.get("success_files", []),
-                            "failed_items": ev.get("failed_items", []),
-                            "log": ev.get("log", ""),
-                            "error": ev.get("error", ""),
-                        }
-                except Exception:
-                    raw_logs.append(line)
-            else:
-                raw_logs.append(line)
-                if line.strip():
-                    _emit_log(line.strip())
+                    except Exception:
+                        pass
 
-        ret_code = proc.wait()
-        if final_result:
-            return final_result
+            if ip_blocked_ev is not None:
+                if attempt < max_retries:
+                    _emit_prog(
+                        f"Colab IP ({ip_blocked_ev.get('vm_ip', 'unknown')}) 被封，換機重抽新 IP ({attempt + 1}/{max_retries})...",
+                        0.02,
+                        0.0,
+                        f"🔄 切換新 Colab VM 重試 ({attempt + 1}/{max_retries})",
+                    )
+                    continue
+                return {
+                    "status": "failed",
+                    "success_files": [],
+                    "failed_items": [],
+                    "log": f"Colab 雲端 IP 遭來源 CDN 封鎖（已嘗試 {len(tried_ips)} 次: {', '.join(tried_ips) or 'unknown'}）",
+                    "error": ip_blocked_ev.get("error", ""),
+                    "blocked_by_ip": True,
+                    "tried_ips": tried_ips,
+                }
+
+            if final_result is not None:
+                final_result["blocked_by_ip"] = False
+                final_result["tried_ips"] = tried_ips
+                return final_result
+
+            return {
+                "status": "failed",
+                "log": (
+                    f"Colab 遠端執行異常 (exit={ret_code})"
+                    if ret_code != 0
+                    else "Colab 遠端執行未回傳完成事件（可能發生未預期中斷或例外）"
+                ),
+                "error": "\n".join(raw_logs[-80:]),
+                "blocked_by_ip": False,
+                "tried_ips": tried_ips,
+            }
+    except Exception as e:
         return {
             "status": "failed",
-            "log": (
-                f"Colab 遠端執行異常 (exit={ret_code})"
-                if ret_code != 0
-                else "Colab 遠端執行未回傳完成事件（可能發生未預期中斷或例外）"
-            ),
-            "error": "\n".join(raw_logs[-80:]),
+            "log": f"Colab CLI 派發過程發生例外: {e}",
+            "error": str(e),
+            "blocked_by_ip": False,
+            "tried_ips": tried_ips,
         }
-    except Exception as e:
-        return {"status": "failed", "log": f"Colab CLI 派發過程發生例外: {e}", "error": str(e)}
     finally:
-        if session_created:
-            try:
-                subprocess.run(
-                    [colab_bin, "stop", "-s", session_name],
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                    env=_colab_env(),
-                )
-            except Exception:
-                pass
         shutil.rmtree(tmp_dir, ignore_errors=True)

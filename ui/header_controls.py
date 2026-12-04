@@ -273,6 +273,26 @@ def render_header_controls():
                     if st.button("🔄 刷新額度", use_container_width=True, key="btn_refresh_colab_usage"):
                         st.session_state.colab_usage_cache = colab_cli_service.get_colab_usage()
                         st.rerun()
+
+                st.session_state.setdefault("colab_ip_retries", 2)
+                st.session_state.setdefault("colab_auto_local_fallback", True)
+                opt_col1, opt_col2 = st.columns([2, 3])
+                with opt_col1:
+                    st.number_input(
+                        "🔄 IP 被擋自動換機重試次數",
+                        min_value=0,
+                        max_value=3,
+                        step=1,
+                        key="colab_ip_retries",
+                        help="若 Colab 分配到的 GCP IP 被片源 CDN 封鎖 (403/404)，自動關機重開新 VM 重抽 IP 的次數。",
+                    )
+                with opt_col2:
+                    st.markdown("<div style='margin-top: 28px;'></div>", unsafe_allow_html=True)
+                    st.checkbox(
+                        "💻 IP 被封時自動改由本機下載並上傳 Drive",
+                        key="colab_auto_local_fallback",
+                        help="當 Colab 換機重試後仍遭來源 CDN 封鎖 IP 時，自動切換本機 Mac 下載並直傳目標 Google Drive 資料夾。",
+                    )
             else:
                 col_c1, col_c2 = st.columns([3, 1])
                 with col_c1:
