@@ -15,6 +15,9 @@ def _ensure_colab_packages():
     if base_dir not in sys.path:
         sys.path.insert(0, base_dir)
 
+    if os.environ.get("MEDIA_DL_SKIP_COLAB_SYNC") == "1":
+        return
+
     missing_local = (
         not os.path.isfile(os.path.join(base_dir, "core", "__init__.py"))
         or not os.path.isfile(os.path.join(base_dir, "parsers", "__init__.py"))

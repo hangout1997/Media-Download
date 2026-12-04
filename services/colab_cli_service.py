@@ -115,6 +115,7 @@ def _build_code_bundle(tar_path):
 
 
 _REMOTE_RUNNER_CODE = r'''# -*- coding: utf-8 -*-
+import importlib
 import json
 import os
 import re
@@ -232,6 +233,18 @@ def main():
 
     install_deps()
     setup_dummy_ramdisk()
+
+    os.environ["MEDIA_DL_SKIP_COLAB_SYNC"] = "1"
+    for _mod_name in list(sys.modules.keys()):
+        if (
+            _mod_name == "core_downloader"
+            or _mod_name == "core"
+            or _mod_name.startswith("core.")
+            or _mod_name == "parsers"
+            or _mod_name.startswith("parsers.")
+        ):
+            sys.modules.pop(_mod_name, None)
+    importlib.invalidate_caches()
 
     import core_downloader as cd
 
