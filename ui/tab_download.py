@@ -776,23 +776,40 @@ def _render_missav_search_extractor():
                     + "\n\n".join(all_sections)
                 )
 
-                if st.button(
-                    f"📋 一次全部複製到剪貼簿（共 {len(filtered_urls)} 筆，含每 15 筆分隔註記）",
-                    key="copy_all_missav_batches",
-                    type="primary",
-                ):
-                    try:
-                        subprocess.run(
-                            ["pbcopy"],
-                            input=all_batches_text.encode("utf-8"),
-                            check=True,
+                col_all_1, col_all_2 = st.columns(2)
+                with col_all_1:
+                    if st.button(
+                        f"📋 一次全部複製到剪貼簿（共 {len(filtered_urls)} 筆，含每 15 筆分隔註記）",
+                        key="copy_all_missav_batches",
+                        type="primary",
+                        use_container_width=True,
+                    ):
+                        try:
+                            subprocess.run(
+                                ["pbcopy"],
+                                input=all_batches_text.encode("utf-8"),
+                                check=True,
+                            )
+                            st.toast(
+                                f"已複製全部 {len(filtered_urls)} 筆（{len(batches)} 組）到剪貼簿，可直接貼入 CotEditor！",
+                                icon="📋",
+                            )
+                        except Exception as e:
+                            st.warning(
+                                f"自動寫入系統剪貼簿失敗（{e}），請改用下方各組複製按鈕。"
+                            )
+                with col_all_2:
+                    if st.button(
+                        f"📥 全部填入到下方下載網址框（共 {len(filtered_urls)} 筆）",
+                        key="fill_all_missav_batches",
+                        use_container_width=True,
+                    ):
+                        st.session_state.target_urls_input = "\n".join(filtered_urls)
+                        st.session_state.pending_toast = (
+                            f"已將全部 {len(filtered_urls)} 筆網址填入下載網址框！",
+                            "✅",
                         )
-                        st.toast(
-                            f"已複製全部 {len(filtered_urls)} 筆（{len(batches)} 組）到剪貼簿，可直接貼入 CotEditor！",
-                            icon="📋",
-                        )
-                    except Exception as e:
-                        st.warning(f"自動寫入系統剪貼簿失敗（{e}），請改用下方各組複製按鈕。")
+                        st.rerun()
 
                 for idx, batch in enumerate(batches, start=1):
                     start_num = (idx - 1) * 15 + 1
