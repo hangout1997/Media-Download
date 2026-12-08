@@ -749,10 +749,13 @@ def _render_missav_search_extractor():
                     start_num = (idx - 1) * 15 + 1
                     end_num = start_num + len(batch) - 1
                     batch_text = "\n".join(batch)
+                    clipboard_text = (
+                        f"# 第 {start_num}~{end_num} 筆（共 {len(batch)} 筆）\n{batch_text}"
+                    )
                     st.markdown(
                         f"**第 {idx} 組（第 {start_num}~{end_num} 筆，共 {len(batch)} 筆）**"
                     )
-                    st.code(batch_text, language=None)
+                    st.code(clipboard_text, language=None)
                     if st.button(
                         f"📥 填入第 {idx} 組到下方下載網址框",
                         key=f"fill_missav_batch_{idx}",
@@ -866,7 +869,11 @@ def render_download_tab():
                 "💡 若選擇自動或本機瀏覽器，遇 YouTube Bot 驗證時會直接沿用您瀏覽器已登入的帳號（首次讀取 Chrome 可能跳出 macOS 鑰匙圈授權，請點「允許」）。"
             )
 
-    current_urls = [url.strip() for url in target_urls.split("\n") if url.strip()]
+    current_urls = [
+        url.strip()
+        for url in target_urls.split("\n")
+        if url.strip() and not url.strip().startswith("#")
+    ]
     if len(current_urls) > 0:
         st.caption(f"ℹ️ 已輸入 **{len(current_urls)}** 個網址。")
 
@@ -881,7 +888,11 @@ def render_download_tab():
     )
 
     if btn_video:
-        raw_urls = [url.strip() for url in target_urls.split("\n") if url.strip()]
+        raw_urls = [
+            url.strip()
+            for url in target_urls.split("\n")
+            if url.strip() and not url.strip().startswith("#")
+        ]
         urls = [normalize_input_url(u) for u in raw_urls]
 
         if not urls:
