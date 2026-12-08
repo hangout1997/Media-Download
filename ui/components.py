@@ -29,6 +29,8 @@ from core.http_client import (
 )
 from core.macos_utils import load_download_dir
 from parsers import ensure_m3u8_prefetched, get_media_items
+from extractor import extract_batch_metadata
+from remote_colab import RemoteColabConfig, dispatch_remote_colab
 from services import colab_cli_service, gdrive_bridge, gdrive_service
 from ui.state import (
     cb_open_finder,
@@ -995,6 +997,115 @@ def start_colab_cli_background_task(urls, only_audio=False):
     return task_id
 
 
+def start_colab_rclone_background_task(urls):
+    """在背景執行緒啟動 Colab + rclone 直傳 Google Drive 任務。"""
+    cookies = get_session_cookies()
+    pref_q = st.session_state.get("pref_quality", "auto")
+    yt_kw = get_yt_auth_kwargs()
+    rclone_remote = (
+        st.session_state.get("colab_rclone_remote") or "gdrive:MediaDownload"
+    ).strip()
+    rclone_conf = (st.session_state.get("colab_rclone_conf") or "").strip() or None
+
+    task_id = uuid.uuid4().hex[:10]
+    with _COLAB_TASK_LOCK:
+        _COLAB_TASKS[task_id] = {
+            "status": "running",
+            "only_audio": False,
+            "item_name": "本機輕量解析 m3u8 中...",
+            "pct": 0.05,
+            "speed_mb": 0.0,
+            "log_msg": "正在解析串流網址（不落地下載）",
+            "result": None,
+            "fallback_result": None,
+            "save_folder": rclone_remote,
+            "target_id": None,
+            "error": None,
+            "url_count": len(urls),
+        }
+
+    st.session_state["colab_task_state"] = {
+        "task_id": task_id,
+        "only_audio": False,
+        "save_folder": rclone_remote,
+        "target_id": None,
+    }
+
+    def _bg_log(msg):
+        if not msg:
+            return
+        with _COLAB_TASK_LOCK:
+            task = _COLAB_TASKS.get(task_id)
+            if task is not None:
+                task["log_msg"] = str(msg)
+
+    def _worker():
+        try:
+            items = extract_batch_metadata(
+                urls,
+                cookies=cookies,
+                pref_quality=pref_q,
+                yt_auth_mode=yt_kw.get("yt_auth_mode", "auto"),
+                yt_cookie=yt_kw.get("yt_cookie", ""),
+                only_m3u8=True,
+                skip_errors=True,
+                log_cb=_bg_log,
+            )
+            if not items:
+                with _COLAB_TASK_LOCK:
+                    task = _COLAB_TASKS[task_id]
+                    task["status"] = "failed"
+                    task["error"] = "未能解析出任何可派送的 m3u8 串流項目"
+                    task["log_msg"] = "本機解析無有效 m3u8 項目"
+                return
+
+            with _COLAB_TASK_LOCK:
+                task = _COLAB_TASKS[task_id]
+                task["item_name"] = f"Colab + rclone 派送 {len(items)} 筆任務中..."
+                task["pct"] = 0.25
+
+            cfg = RemoteColabConfig(
+                rclone_conf_path=rclone_conf,
+                rclone_remote=rclone_remote,
+            )
+            res = dispatch_remote_colab(
+                [it.to_dict() for it in items], config=cfg, on_log=_bg_log
+            )
+            mapped = {
+                "status": "completed" if res.ok else "failed",
+                "success_files": [
+                    f"{s.get('title', 'video')}.{s.get('ext', 'mp4')}"
+                    for s in res.succeeded
+                ],
+                "failed_items": res.failed,
+                "log": f"Session: {res.session_name} | exit_code={res.exit_code}",
+                "error": res.error or "\n".join(res.logs[-30:]),
+            }
+            with _COLAB_TASK_LOCK:
+                task = _COLAB_TASKS[task_id]
+                task["result"] = mapped
+                if res.ok:
+                    task["status"] = "completed"
+                    task["pct"] = 1.0
+                    task["log_msg"] = f"Colab + rclone 完成（{len(res.succeeded)} 筆）"
+                else:
+                    task["status"] = "failed"
+                    task["error"] = mapped["error"]
+                    task["log_msg"] = mapped["log"]
+        except Exception as e:
+            with _COLAB_TASK_LOCK:
+                task = _COLAB_TASKS.get(task_id)
+                if task is not None:
+                    task["status"] = "failed"
+                    task["error"] = traceback.format_exc()
+                    task["log_msg"] = str(e)
+
+    threading.Thread(
+        target=_worker, name=f"colab_rclone_{task_id}", daemon=True
+    ).start()
+    return task_id
+
+
 def render_colab_cli_task_monitor(only_audio=False):
     """輪詢並渲染背景 Colab CLI 任務進度與結果，跨 Streamlit rerun 維持狀態。"""
     task_state = st.session_state.get("colab_task_state")
@@ -1146,12 +1257,14 @@ def dispatch_and_monitor_colab_task(urls, only_audio=False):
         )
         st.stop()
 
-    use_cli_mode = (
-        st.session_state.get("colab_dispatch_mode", "cli") == "cli"
-        and colab_cli_service.is_colab_cli_available()
-    )
+    dispatch_mode = st.session_state.get("colab_dispatch_mode", "cli")
+    cli_ok = colab_cli_service.is_colab_cli_available()
 
-    if use_cli_mode:
+    if dispatch_mode == "rclone" and cli_ok:
+        start_colab_rclone_background_task(urls)
+        st.rerun()
+
+    if dispatch_mode == "cli" and cli_ok:
         start_colab_cli_background_task(urls, only_audio=only_audio)
         st.rerun()
 

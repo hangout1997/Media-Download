@@ -237,10 +237,11 @@ def render_header_controls():
                 st.session_state.colab_dispatch_mode = "cli" if cli_available else "notebook"
 
             mode_options = (
-                ["cli", "notebook"] if cli_available else ["notebook"]
+                ["cli", "rclone", "notebook"] if cli_available else ["notebook"]
             )
             mode_labels = {
-                "cli": "⚡ Colab CLI 全自動派發（免開瀏覽器，跑完自動關機）",
+                "cli": "⚡ Colab CLI 全自動派發（Drive API 直傳）",
+                "rclone": "🚀 Colab + rclone 直傳（rclone move 至 Drive）",
                 "notebook": "📓 傳統 Notebook Worker（手動開啟瀏覽器分頁）",
             }
             st.radio(
@@ -251,7 +252,7 @@ def render_header_controls():
                 horizontal=True,
             )
 
-            if st.session_state.colab_dispatch_mode == "cli" and cli_available:
+            if st.session_state.colab_dispatch_mode in ("cli", "rclone") and cli_available:
                 u_col1, u_col2 = st.columns([5, 1])
                 with u_col1:
                     if "colab_usage_cache" not in st.session_state:
@@ -274,25 +275,50 @@ def render_header_controls():
                         st.session_state.colab_usage_cache = colab_cli_service.get_colab_usage()
                         st.rerun()
 
-                st.session_state.setdefault("colab_ip_retries", 3)
-                st.session_state.setdefault("colab_auto_local_fallback", True)
-                opt_col1, opt_col2 = st.columns([2, 3])
-                with opt_col1:
-                    st.number_input(
-                        "🔄 IP 被擋自動換機重試次數",
-                        min_value=0,
-                        max_value=3,
-                        step=1,
-                        key="colab_ip_retries",
-                        help="若 Colab 分配到的 GCP IP 被片源 CDN 封鎖 (403/404)，自動關機重開新 VM 重抽 IP 的次數。",
-                    )
-                with opt_col2:
-                    st.markdown("<div style='margin-top: 28px;'></div>", unsafe_allow_html=True)
-                    st.checkbox(
-                        "💻 IP 被封時自動改由本機下載並上傳 Drive",
-                        key="colab_auto_local_fallback",
-                        help="當 Colab 換機重試後仍遭來源 CDN 封鎖 IP 時，自動切換本機 Mac 下載並直傳目標 Google Drive 資料夾。",
-                    )
+                if st.session_state.colab_dispatch_mode == "rclone":
+                    from remote_colab import resolve_rclone_conf
+
+                    st.session_state.setdefault("colab_rclone_remote", "gdrive:MediaDownload")
+                    st.session_state.setdefault("colab_rclone_conf", "")
+                    rc_col1, rc_col2 = st.columns(2)
+                    with rc_col1:
+                        st.text_input(
+                            "☁️ rclone 遠端目標路徑",
+                            key="colab_rclone_remote",
+                            help="格式為 `<remote>:<folder>`，對應 `rclone.conf` 中設定的 Google Drive remote 名稱。",
+                        )
+                    with rc_col2:
+                        st.text_input(
+                            "🔑 rclone.conf 路徑（留空自動偵測）",
+                            key="colab_rclone_conf",
+                            placeholder="~/.config/rclone/rclone.conf",
+                            help="留空時自動讀取 `~/.config/rclone/rclone.conf`。",
+                        )
+                    resolved_rc = resolve_rclone_conf(st.session_state.get("colab_rclone_conf") or None)
+                    if os.path.isfile(resolved_rc):
+                        st.caption(f"✅ 已偵測 rclone 設定檔：`{resolved_rc}`（本機僅解析 m3u8，不落地影片）")
+                    else:
+                        st.warning(f"⚠️ 找不到 rclone 設定檔：`{resolved_rc}`，請先執行 `rclone config` 或指定正確路徑。")
+                else:
+                    st.session_state.setdefault("colab_ip_retries", 3)
+                    st.session_state.setdefault("colab_auto_local_fallback", True)
+                    opt_col1, opt_col2 = st.columns([2, 3])
+                    with opt_col1:
+                        st.number_input(
+                            "🔄 IP 被擋自動換機重試次數",
+                            min_value=0,
+                            max_value=3,
+                            step=1,
+                            key="colab_ip_retries",
+                            help="若 Colab 分配到的 GCP IP 被片源 CDN 封鎖 (403/404)，自動關機重開新 VM 重抽 IP 的次數。",
+                        )
+                    with opt_col2:
+                        st.markdown("<div style='margin-top: 28px;'></div>", unsafe_allow_html=True)
+                        st.checkbox(
+                            "💻 IP 被封時自動改由本機下載並上傳 Drive",
+                            key="colab_auto_local_fallback",
+                            help="當 Colab 換機重試後仍遭來源 CDN 封鎖 IP 時，自動切換本機 Mac 下載並直傳目標 Google Drive 資料夾。",
+                        )
             else:
                 col_c1, col_c2 = st.columns([3, 1])
                 with col_c1:
