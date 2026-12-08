@@ -66,8 +66,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--rclone-remote",
-        default="gdrive:MediaDownload",
-        help="rclone 遠端目標路徑（預設 gdrive:MediaDownload）",
+        default="gdrive-ect:Download",
+        help="rclone 遠端目標路徑（預設 gdrive-ect:Download）",
     )
     parser.add_argument(
         "--gpu",

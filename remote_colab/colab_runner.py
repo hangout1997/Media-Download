@@ -47,7 +47,7 @@ class RemoteColabConfig:
     """Colab 遠端執行設定。"""
 
     rclone_conf_path: str | None = None
-    rclone_remote: str = "gdrive:MediaDownload"
+    rclone_remote: str = "gdrive-ect:Download"
     session_name: str | None = None
     gpu: str | None = None
     timeout: int = 1800

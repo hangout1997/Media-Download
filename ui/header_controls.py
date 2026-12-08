@@ -278,7 +278,7 @@ def render_header_controls():
                 if st.session_state.colab_dispatch_mode == "rclone":
                     from remote_colab import resolve_rclone_conf
 
-                    st.session_state.setdefault("colab_rclone_remote", "gdrive:MediaDownload")
+                    st.session_state.setdefault("colab_rclone_remote", "gdrive-ect:Download")
                     st.session_state.setdefault("colab_rclone_conf", "")
                     rc_col1, rc_col2 = st.columns(2)
                     with rc_col1:

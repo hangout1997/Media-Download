@@ -1003,7 +1003,7 @@ def start_colab_rclone_background_task(urls):
     pref_q = st.session_state.get("pref_quality", "auto")
     yt_kw = get_yt_auth_kwargs()
     rclone_remote = (
-        st.session_state.get("colab_rclone_remote") or "gdrive:MediaDownload"
+        st.session_state.get("colab_rclone_remote") or "gdrive-ect:Download"
     ).strip()
     rclone_conf = (st.session_state.get("colab_rclone_conf") or "").strip() or None
 
