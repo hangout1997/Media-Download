@@ -18,6 +18,11 @@ from core.hls import RAMDiskSpaceExceededError
 from core.http_client import format_time, normalize_input_url, resolve_effective_quality
 from core.macos_utils import check_dir_writable, load_download_dir
 from parsers import get_media_items
+from parsers.missav_search import (
+    chunk_urls,
+    filter_missav_urls,
+    scrape_missav_search_urls,
+)
 from services import gdrive_service, ramdisk_manager
 from ui.components import (
     dispatch_and_monitor_colab_task,
@@ -682,16 +687,97 @@ def download_media(media_item, force_audio=False):
         ramdisk_manager.clean_scratch_files()
 
 
+def _render_missav_search_extractor():
+    """渲染 MissAV 搜尋結果批次連結擷取與 15 筆分組複製區塊。"""
+    with st.expander("🔍 MissAV 搜尋結果批次擷取", expanded=False):
+        st.caption(
+            "貼上 MissAV 搜尋結果網址（例如依總瀏覽數排序 `?sort=views`），自動抓取各頁影片網址並每 15 筆分組。"
+        )
+        search_url_input = st.text_input(
+            "🔎 MissAV 搜尋結果網址",
+            key="missav_search_url",
+            placeholder="https://missav.ai/search/%E6%B6%BC%E6%A3%AE%E7%8E%B2%E5%A4%A2?sort=views",
+        )
+        col_opt1, col_opt2 = st.columns([1.6, 1])
+        with col_opt1:
+            only_leak = st.toggle(
+                "僅篩選 `uncensored-leak` 結尾網址",
+                key="missav_search_only_leak",
+            )
+        with col_opt2:
+            max_pages = st.number_input(
+                "最多抓取頁數",
+                min_value=1,
+                max_value=30,
+                step=1,
+                key="missav_search_max_pages",
+            )
+
+        if st.button("🚀 開始抓取搜尋結果", key="btn_scrape_missav_search"):
+            cleaned_url = (search_url_input or "").strip()
+            if not cleaned_url.startswith("http"):
+                st.warning("請輸入有效的 MissAV 搜尋結果網址（需以 http/https 開頭）。")
+            else:
+                try:
+                    with st.spinner("正在抓取 MissAV 搜尋結果..."):
+                        res = scrape_missav_search_urls(
+                            search_url=cleaned_url,
+                            max_pages=int(max_pages),
+                            only_uncensored_leak=only_leak,
+                        )
+                    st.session_state.missav_search_result = res
+                except Exception as e:
+                    st.error(f"抓取 MissAV 搜尋結果失敗：{e}")
+
+        res = st.session_state.get("missav_search_result")
+        if res:
+            all_urls = res.get("all_urls", [])
+            filtered_urls = filter_missav_urls(
+                all_urls, only_uncensored_leak=only_leak
+            )
+            batches = chunk_urls(filtered_urls, size=15)
+
+            st.info(
+                f"已抓取 {res.get('pages_fetched', 0)} 頁，總計 {len(all_urls)} 部影片；"
+                f"篩選後共 **{len(filtered_urls)}** 部，分為 **{len(batches)}** 組（每組最多 15 筆）。"
+            )
+
+            if not batches:
+                st.warning("目前篩選條件下沒有符合的影片網址。")
+            else:
+                for idx, batch in enumerate(batches, start=1):
+                    start_num = (idx - 1) * 15 + 1
+                    end_num = start_num + len(batch) - 1
+                    batch_text = "\n".join(batch)
+                    st.markdown(
+                        f"**第 {idx} 組（第 {start_num}~{end_num} 筆，共 {len(batch)} 筆）**"
+                    )
+                    st.code(batch_text, language=None)
+                    if st.button(
+                        f"📥 填入第 {idx} 組到下方下載網址框",
+                        key=f"fill_missav_batch_{idx}",
+                    ):
+                        st.session_state.target_urls_input = batch_text
+                        st.session_state.pending_toast = (
+                            f"已填入第 {idx} 組（{len(batch)} 筆）到下載網址框！",
+                            "✅",
+                        )
+                        st.rerun()
+
+
 def render_download_tab():
     """渲染 Tab 1：🌐 線上影片下載。"""
     st.markdown(
         "將 Movieffm, Gimymax, MissAV, Bilibili, X, YouTube, Facebook, IG, TikTok 等影片網址直接下載。"
     )
 
+    _render_missav_search_extractor()
+
     col_in1, col_in2 = st.columns([2.2, 1.3])
     with col_in1:
         target_urls = st.text_area(
             "🔗 請輸入影片網址 (每行一個):",
+            key="target_urls_input",
             placeholder="https://missav.ai/ipzz-850-uncensored-leak \nhttps://www.youtube.com/watch?v=... \nhttps://www.bilibili.com/video/BV... \n...",
             height=130,
         )

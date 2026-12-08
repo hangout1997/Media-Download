@@ -54,6 +54,17 @@ def init_session_state():
         t_msg, t_icon = st.session_state.pop("pending_toast")
         st.toast(t_msg, icon=t_icon)
 
+    if "missav_search_url" not in st.session_state:
+        st.session_state.missav_search_url = ""
+    if "missav_search_only_leak" not in st.session_state:
+        st.session_state.missav_search_only_leak = False
+    if "missav_search_max_pages" not in st.session_state:
+        st.session_state.missav_search_max_pages = 5
+    if "missav_search_result" not in st.session_state:
+        st.session_state.missav_search_result = None
+    if "target_urls_input" not in st.session_state:
+        st.session_state.target_urls_input = ""
+
 
 def get_session_cookies():
     """取得目前使用者填入的 Cookie 字典（同時相容本機與 Colab 鍵名）。"""
