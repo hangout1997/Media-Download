@@ -688,6 +688,19 @@ def download_media(media_item, force_audio=False):
         ramdisk_manager.clean_scratch_files()
 
 
+def _extract_missav_search_keyword(search_url: str) -> str:
+    """從 MissAV 搜尋網址中擷取並解碼搜尋關鍵字。"""
+    if not search_url:
+        return "未知"
+    path = urllib.parse.unquote(urllib.parse.urlsplit(search_url.strip()).path).strip("/")
+    parts = [p for p in path.split("/") if p]
+    if "search" in parts:
+        idx = parts.index("search")
+        if idx + 1 < len(parts):
+            return parts[idx + 1]
+    return parts[-1] if parts else search_url.strip()
+
+
 def _render_missav_search_extractor():
     """渲染 MissAV 搜尋結果批次連結擷取與 15 筆分組複製區塊。"""
     with st.expander("🔍 MissAV 搜尋結果批次擷取", expanded=False):
@@ -726,6 +739,7 @@ def _render_missav_search_extractor():
                             max_pages=int(max_pages),
                             only_uncensored_leak=only_leak,
                         )
+                    res["search_url"] = cleaned_url
                     st.session_state.missav_search_result = res
                 except Exception as e:
                     st.error(f"抓取 MissAV 搜尋結果失敗：{e}")
@@ -746,6 +760,9 @@ def _render_missav_search_extractor():
             if not batches:
                 st.warning("目前篩選條件下沒有符合的影片網址。")
             else:
+                keyword = _extract_missav_search_keyword(
+                    res.get("search_url") or search_url_input
+                )
                 all_sections = []
                 for idx, batch in enumerate(batches, start=1):
                     start_num = (idx - 1) * 15 + 1
@@ -754,7 +771,10 @@ def _render_missav_search_extractor():
                         f"# 第 {start_num}~{end_num} 筆（共 {len(batch)} 筆）\n"
                         + "\n".join(batch)
                     )
-                all_batches_text = "\n\n".join(all_sections)
+                all_batches_text = (
+                    f"# 搜尋關鍵字：{keyword}（共 {len(filtered_urls)} 筆）\n\n"
+                    + "\n\n".join(all_sections)
+                )
 
                 if st.button(
                     f"📋 一次全部複製到剪貼簿（共 {len(filtered_urls)} 筆，含每 15 筆分隔註記）",
