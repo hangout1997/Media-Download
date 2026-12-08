@@ -5,6 +5,7 @@ import gc
 import os
 import re
 import socket
+import subprocess
 import tempfile
 import traceback
 import urllib.parse
@@ -745,6 +746,34 @@ def _render_missav_search_extractor():
             if not batches:
                 st.warning("目前篩選條件下沒有符合的影片網址。")
             else:
+                all_sections = []
+                for idx, batch in enumerate(batches, start=1):
+                    start_num = (idx - 1) * 15 + 1
+                    end_num = start_num + len(batch) - 1
+                    all_sections.append(
+                        f"# 第 {start_num}~{end_num} 筆（共 {len(batch)} 筆）\n"
+                        + "\n".join(batch)
+                    )
+                all_batches_text = "\n\n".join(all_sections)
+
+                if st.button(
+                    f"📋 一次全部複製到剪貼簿（共 {len(filtered_urls)} 筆，含每 15 筆分隔註記）",
+                    key="copy_all_missav_batches",
+                    type="primary",
+                ):
+                    try:
+                        subprocess.run(
+                            ["pbcopy"],
+                            input=all_batches_text.encode("utf-8"),
+                            check=True,
+                        )
+                        st.toast(
+                            f"已複製全部 {len(filtered_urls)} 筆（{len(batches)} 組）到剪貼簿，可直接貼入 CotEditor！",
+                            icon="📋",
+                        )
+                    except Exception as e:
+                        st.warning(f"自動寫入系統剪貼簿失敗（{e}），請改用下方各組複製按鈕。")
+
                 for idx, batch in enumerate(batches, start=1):
                     start_num = (idx - 1) * 15 + 1
                     end_num = start_num + len(batch) - 1
