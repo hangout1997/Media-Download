@@ -26,8 +26,9 @@ from core.ffmpeg_tools import (
     run_ffmpeg_with_progress,
 )
 from core.hls import RAMDiskSpaceExceededError, download_fast_parallel_hls
-from core.http_client import default_log_info, resolve_effective_quality
+from core.http_client import default_log_info, read_response_throttled, resolve_effective_quality
 from core.macos_utils import load_download_dir
+from core.rate_limiter import get_download_ratelimit_bytes
 
 # ── 全域下載任務即時取消/中斷信號（防止刷新網頁遺留孤兒下載線程）───────────
 _DOWNLOAD_ABORT_EVENT = threading.Event()
@@ -211,10 +212,15 @@ def download_media_to_path(
 
     # 1. 圖片處理
     if media_type == "image":
-        response = requests.get(media_url, timeout=30)
-        response.raise_for_status()
+        response = requests.get(media_url, timeout=30, stream=True)
+        try:
+            response.raise_for_status()
+            data = read_response_throttled(response, abort_event=abort_event)
+        finally:
+            if hasattr(response, "close"):
+                response.close()
         with open(out_path, "wb") as f:
-            f.write(response.content)
+            f.write(data)
         return out_path
 
     extra_headers = dict(media_item.get("headers") or {})
@@ -370,6 +376,9 @@ def download_media_to_path(
                 ydl_opts["cookiefile"] = temp_cookie
             if any(d in target_url for d in ["bilibili.com", "b23.tv"]):
                 ydl_opts["http_headers"]["Referer"] = "https://www.bilibili.com/"
+            ratelimit_bytes = get_download_ratelimit_bytes()
+            if ratelimit_bytes is not None:
+                ydl_opts["ratelimit"] = ratelimit_bytes
 
             run_ytdlp_with_youtube_auth(
                 target_url,
@@ -631,6 +640,9 @@ def extract_audio_to_path(
                 ydl_opts["cookiefile"] = temp_cookie
             if any(d in video_path for d in ["bilibili.com", "b23.tv"]):
                 ydl_opts["http_headers"]["Referer"] = "https://www.bilibili.com/"
+            ratelimit_bytes = get_download_ratelimit_bytes()
+            if ratelimit_bytes is not None:
+                ydl_opts["ratelimit"] = ratelimit_bytes
 
             run_ytdlp_with_youtube_auth(
                 video_path,

@@ -18,6 +18,7 @@ from core.ffmpeg_tools import get_ffmpeg_hls_args, get_media_duration
 from core.hls import RAMDiskSpaceExceededError
 from core.http_client import format_time, normalize_input_url, resolve_effective_quality
 from core.macos_utils import check_dir_writable, load_download_dir
+from core.rate_limiter import get_download_ratelimit_bytes
 from parsers import get_media_items
 from parsers.missav_search import (
     chunk_urls,
@@ -384,6 +385,9 @@ def download_media(media_item, force_audio=False):
                     ydl_opts["cookiefile"] = temp_cookie
                 if any(d in target_url for d in ["bilibili.com", "b23.tv"]):
                     ydl_opts["http_headers"]["Referer"] = "https://www.bilibili.com/"
+                ratelimit_bytes = get_download_ratelimit_bytes()
+                if ratelimit_bytes is not None:
+                    ydl_opts["ratelimit"] = ratelimit_bytes
 
                 yt_kw = get_yt_auth_kwargs()
                 with st.spinner(

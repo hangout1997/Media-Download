@@ -17,8 +17,10 @@ from core.http_client import (
     default_log_toast,
     format_time,
     get_global_session,
+    read_response_throttled,
     resolve_effective_quality,
 )
+from core.rate_limiter import get_download_limiter
 
 
 class RAMDiskSpaceExceededError(Exception):
@@ -259,6 +261,8 @@ def download_fast_parallel_hls(
             try:
                 r = get_curl_session().get(target_url, headers=req_headers, timeout=30)
                 if r.status_code == 200 and r.text:
+                    if r.content:
+                        get_download_limiter().acquire(len(r.content))
                     return r.text
                 if r.status_code == 403:
                     got_403 = True
@@ -268,6 +272,8 @@ def download_fast_parallel_hls(
             try:
                 r = session.get(target_url, headers=req_headers, timeout=30)
                 if r.status_code == 200 and r.text:
+                    if r.content:
+                        get_download_limiter().acquire(len(r.content))
                     return r.text
                 if r.status_code == 403:
                     got_403 = True
@@ -280,6 +286,8 @@ def download_fast_parallel_hls(
                         target_url, headers=no_ref_headers, timeout=30
                     )
                     if r.status_code == 200 and r.text:
+                        if r.content:
+                            get_download_limiter().acquire(len(r.content))
                         return r.text
                     err_details.append(f"curl_cffi(no-ref) HTTP {r.status_code}")
                 except Exception as e:
@@ -466,6 +474,31 @@ def download_fast_parallel_hls(
         )
         seg_fail_sample = []
 
+        def _try_fetch_segment(req_fn, seg_url, hdrs, timeout, err_tag, record_403=True):
+            got_403 = False
+            try:
+                r = req_fn(seg_url, headers=hdrs, timeout=timeout, stream=True)
+                try:
+                    if r.status_code == 200:
+                        data = read_response_throttled(r, abort_event=abort_event)
+                        if len(data) > 0:
+                            return data, False
+                    else:
+                        if record_403 and r.status_code == 403:
+                            got_403 = True
+                        if len(seg_fail_sample) < 3:
+                            seg_fail_sample.append(f"{err_tag} HTTP {r.status_code}")
+                finally:
+                    if hasattr(r, "close"):
+                        try:
+                            r.close()
+                        except Exception:
+                            pass
+            except Exception as e:
+                if len(seg_fail_sample) < 3:
+                    seg_fail_sample.append(f"{err_tag}: {e}")
+            return None, got_403
+
         def download_segment(args):
             if abort_event is not None and abort_event.is_set():
                 return -1, b""
@@ -485,54 +518,50 @@ def download_fast_parallel_hls(
 
                 seg_got_403 = False
                 if is_cf_protected:
-                    try:
-                        r = get_curl_session().get(seg_url, headers=req_headers, timeout=20)
-                        if r.status_code == 200 and len(r.content) > 0:
-                            return idx, r.content
-                        elif r.status_code != 200 and len(seg_fail_sample) < 3:
-                            seg_fail_sample.append(f"HTTP {r.status_code}")
-                    except Exception as e:
-                        if len(seg_fail_sample) < 3:
-                            seg_fail_sample.append(f"curl_cffi: {e}")
+                    data, _ = _try_fetch_segment(
+                        get_curl_session().get,
+                        seg_url,
+                        req_headers,
+                        20,
+                        "curl_cffi",
+                        record_403=False,
+                    )
+                    if abort_event is not None and abort_event.is_set():
+                        return -1, b""
+                    if data:
+                        return idx, data
 
-                try:
-                    r = session.get(seg_url, headers=req_headers, timeout=15)
-                    if r.status_code == 200 and len(r.content) > 0:
-                        return idx, r.content
-                    if r.status_code == 403:
-                        seg_got_403 = True
-                    if r.status_code != 200 and len(seg_fail_sample) < 3:
-                        seg_fail_sample.append(f"requests HTTP {r.status_code}")
-                except Exception as e:
-                    if len(seg_fail_sample) < 3:
-                        seg_fail_sample.append(f"requests: {e}")
+                data, got_403 = _try_fetch_segment(
+                    session.get, seg_url, req_headers, 15, "requests"
+                )
+                if abort_event is not None and abort_event.is_set():
+                    return -1, b""
+                if data:
+                    return idx, data
+                seg_got_403 = seg_got_403 or got_403
 
-                try:
-                    r = get_curl_session().get(seg_url, headers=req_headers, timeout=20)
-                    if r.status_code == 200 and len(r.content) > 0:
-                        return idx, r.content
-                    if r.status_code == 403:
-                        seg_got_403 = True
-                    if r.status_code != 200 and len(seg_fail_sample) < 3:
-                        seg_fail_sample.append(f"curl_cffi HTTP {r.status_code}")
-                except Exception as e:
-                    if len(seg_fail_sample) < 3:
-                        seg_fail_sample.append(f"curl_cffi: {e}")
+                data, got_403 = _try_fetch_segment(
+                    get_curl_session().get, seg_url, req_headers, 20, "curl_cffi"
+                )
+                if abort_event is not None and abort_event.is_set():
+                    return -1, b""
+                if data:
+                    return idx, data
+                seg_got_403 = seg_got_403 or got_403
 
                 if seg_got_403 and not is_cf_protected:
-                    try:
-                        r = get_curl_session().get(
-                            seg_url, headers=no_ref_headers, timeout=20
-                        )
-                        if r.status_code == 200 and len(r.content) > 0:
-                            return idx, r.content
-                        elif r.status_code != 200 and len(seg_fail_sample) < 3:
-                            seg_fail_sample.append(
-                                f"curl_cffi(no-ref) HTTP {r.status_code}"
-                            )
-                    except Exception as e:
-                        if len(seg_fail_sample) < 3:
-                            seg_fail_sample.append(f"curl_cffi(no-ref): {e}")
+                    data, _ = _try_fetch_segment(
+                        get_curl_session().get,
+                        seg_url,
+                        no_ref_headers,
+                        20,
+                        "curl_cffi(no-ref)",
+                        record_403=False,
+                    )
+                    if abort_event is not None and abort_event.is_set():
+                        return -1, b""
+                    if data:
+                        return idx, data
 
                 if attempt < 2:
                     time.sleep(0.5 * (2 ** attempt))

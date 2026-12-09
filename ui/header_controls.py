@@ -22,6 +22,7 @@ from ui.state import (
     cb_choose_folder,
     cb_dest_change,
     cb_dir_input_change,
+    cb_rate_limit_change,
     cb_set_folder,
 )
 
@@ -224,6 +225,13 @@ def render_header_controls():
         horizontal=True,
         on_change=cb_dest_change,
         help="選擇下載儲存方式。Colab 雲端直存模式由 Colab 遠端主機極速下載並直接封裝於雲端硬碟，本機零頻寬消耗。",
+    )
+
+    st.toggle(
+        "🚦 網路限速 (↓30M / ↑10M)",
+        key="rate_limit_enabled",
+        on_change=cb_rate_limit_change,
+        help="開啟後限制下載不超過 30 Mbps (3.75 MB/s)、上傳不超過 10 Mbps (1.25 MB/s)，避免佔滿 60M/20M 網路影響其他裝置使用。",
     )
 
     if st.session_state.storage_destination in ("gdrive_cloud", "colab_cloud"):

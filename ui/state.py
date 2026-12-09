@@ -8,6 +8,12 @@ import streamlit as st
 
 from core.downloader import abort_active_download
 from core.http_client import format_time
+from core.rate_limiter import (
+    DEFAULT_MAX_DOWNLOAD_MBPS,
+    DEFAULT_MAX_UPLOAD_MBPS,
+    get_download_limiter,
+    get_upload_limiter,
+)
 from core.macos_utils import (
     choose_folder_dialog,
     load_download_dir,
@@ -40,6 +46,10 @@ def init_session_state():
     if "gdrive_save_local_copy" not in st.session_state:
         st.session_state.gdrive_save_local_copy = gdrive_service.load_config().get(
             "gdrive_save_local_copy", False
+        )
+    if "rate_limit_enabled" not in st.session_state:
+        st.session_state.rate_limit_enabled = bool(
+            gdrive_service.load_config().get("rate_limit_enabled", False)
         )
 
     if "dest_radio" not in st.session_state:
@@ -206,6 +216,28 @@ def cb_dest_change():
         mode = "local"
     st.session_state.storage_destination = mode
     gdrive_service.update_config(storage_destination=mode)
+
+
+def cb_rate_limit_change():
+    """切換網路限速開關並持久化寫入 config.json。"""
+    enabled = bool(st.session_state.get("rate_limit_enabled", False))
+    gdrive_service.update_config(
+        rate_limit_enabled=enabled,
+        max_download_mbps=DEFAULT_MAX_DOWNLOAD_MBPS,
+        max_upload_mbps=DEFAULT_MAX_UPLOAD_MBPS,
+    )
+    get_download_limiter()
+    get_upload_limiter()
+    if enabled:
+        st.session_state.pending_toast = (
+            "🚦 已開啟網路限速：下載 ≤ 30 Mbps / 上傳 ≤ 10 Mbps",
+            "🚦",
+        )
+    else:
+        st.session_state.pending_toast = (
+            "⚡ 已關閉網路限速：恢復全速下載與上傳",
+            "⚡",
+        )
 
 
 def cb_save_local(src_path, dest_path, key):

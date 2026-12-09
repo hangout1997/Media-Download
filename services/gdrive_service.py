@@ -14,6 +14,7 @@ from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload, build_http
 from googleapiclient.errors import HttpError
+from core.rate_limiter import get_upload_limiter, get_upload_ratelimit_bytes
 
 # 允許的 OAuth 範圍：完整 Drive 檔案管理 (需能瀏覽使用者既有資料夾)
 SCOPES = ['https://www.googleapis.com/auth/drive']
@@ -494,7 +495,10 @@ def upload_file_directly_to_gdrive(file_path, original_filename=None, progress_c
     file_size = os.path.getsize(file_path) if os.path.exists(file_path) else 0
 
     # 依檔案大小動態決定最優分塊 (皆為 256KB 整數倍)，顯著降低 HTTP 往返延遲並提升傳輸效能
-    if file_size > 200 * 1024 * 1024:
+    # 若開啟上傳限速，改用 1MB (256KB 的倍數) 避免單次 chunk 過大造成瞬間爆衝
+    if get_upload_ratelimit_bytes() is not None:
+        chunk_size = 1 * 1024 * 1024   # 1MB
+    elif file_size > 200 * 1024 * 1024:
         chunk_size = 32 * 1024 * 1024  # 32MB
     elif file_size > 50 * 1024 * 1024:
         chunk_size = 16 * 1024 * 1024  # 16MB
@@ -511,6 +515,7 @@ def upload_file_directly_to_gdrive(file_path, original_filename=None, progress_c
 
     response = None
     start_time = time.time()
+    prev_uploaded = 0
 
     max_chunk_retries = 6
     consecutive_errors = 0
@@ -547,6 +552,25 @@ def upload_file_directly_to_gdrive(file_path, original_filename=None, progress_c
                 time.sleep(backoff_sec)
                 continue
             raise
+
+        if cancel_event and cancel_event.is_set():
+            return {'skipped': True, 'cancelled': True, 'folder_id': folder_id}
+
+        # 計算本次 chunk 實際新增的已上傳位元組數並進行令牌桶節流
+        if status is not None:
+            curr_uploaded = getattr(status, "resumable_progress", None)
+            if curr_uploaded is None:
+                curr_uploaded = int(status.progress() * file_size)
+        elif response is not None:
+            curr_uploaded = file_size
+        else:
+            curr_uploaded = prev_uploaded
+
+        delta_bytes = max(0, int(curr_uploaded) - prev_uploaded)
+        prev_uploaded = max(prev_uploaded, int(curr_uploaded))
+
+        if delta_bytes > 0 and get_upload_ratelimit_bytes() is not None:
+            get_upload_limiter().acquire(delta_bytes)
 
         if status and progress_callback:
             progress_pct = status.progress()

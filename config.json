@@ -3,5 +3,8 @@
   "storage_destination": "gdrive_cloud",
   "gdrive_skip_duplicates": true,
   "gdrive_folder_id": null,
-  "gdrive_folder_label": "/Download/"
+  "gdrive_folder_label": "/Download/",
+  "rate_limit_enabled": false,
+  "max_download_mbps": 30.0,
+  "max_upload_mbps": 10.0
 }

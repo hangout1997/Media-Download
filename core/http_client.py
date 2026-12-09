@@ -6,6 +6,8 @@ import re
 import urllib.parse
 import requests
 
+from core.rate_limiter import get_download_limiter
+
 # ── 全域共用 Session（跨任務複用 TCP 連線池 + DNS 快取）──────────────────────
 _global_session = requests.Session()
 _global_adapter = requests.adapters.HTTPAdapter(
@@ -103,6 +105,58 @@ def normalize_input_url(url_str):
     return "https://" + url_str
 
 
+def read_response_throttled(response, chunk_size=65536, abort_event=None):
+    """以分塊串流讀取 HTTP 回應內容，並透過全域下載限速器進行節流。"""
+    limiter = get_download_limiter()
+    chunks = []
+    used_stream = False
+    resp_module = type(response).__module__
+    is_curl_resp = resp_module.startswith("curl_cffi")
+    is_requests_resp = resp_module.startswith("requests.")
+
+    if is_curl_resp or is_requests_resp:
+        try:
+            iterator = (
+                response.iter_content()
+                if is_curl_resp
+                else response.iter_content(chunk_size=chunk_size)
+            )
+            used_stream = True
+            for chunk in iterator:
+                if abort_event is not None and abort_event.is_set():
+                    break
+                if chunk:
+                    limiter.acquire(len(chunk))
+                    chunks.append(chunk)
+            return b"".join(chunks)
+        except AssertionError:
+            used_stream = False
+        finally:
+            if used_stream and hasattr(response, "close"):
+                try:
+                    response.close()
+                except Exception:
+                    pass
+
+    data = getattr(response, "content", None)
+    if isinstance(data, (bytes, bytearray)):
+        if len(data) > 0:
+            limiter.acquire(len(data))
+            return bytes(data)
+        return b""
+
+    if hasattr(response, "iter_content"):
+        for chunk in response.iter_content(chunk_size=chunk_size):
+            if abort_event is not None and abort_event.is_set():
+                break
+            if chunk:
+                limiter.acquire(len(chunk))
+                chunks.append(chunk)
+        return b"".join(chunks)
+
+    return b""
+
+
 def is_valid_m3u8_content(chunk_bytes):
     """檢查內容是否為真正的 HLS m3u8 播放清單（排除 HTML 錯誤頁、防盜鏈頁面或 JSON）。"""
     if not chunk_bytes:
@@ -125,10 +179,15 @@ def check_m3u8_accessible(m3u8_url, headers=None, timeout=3.0):
     # 1. requests 快速探測 (內建連線池與 DNS 解析超時)
     try:
         r = _global_session.get(m3u8_url, headers=req_headers, timeout=timeout, stream=True)
-        if r.status_code in [200, 206]:
-            chunk = next(r.iter_content(1024), b"")
-            if is_valid_m3u8_content(chunk):
-                return True
+        try:
+            if r.status_code in [200, 206]:
+                chunk = next(r.iter_content(1024), b"")
+                if chunk:
+                    get_download_limiter().acquire(len(chunk))
+                if is_valid_m3u8_content(chunk):
+                    return True
+        finally:
+            r.close()
     except Exception:
         pass
 
@@ -145,10 +204,15 @@ def check_m3u8_accessible(m3u8_url, headers=None, timeout=3.0):
             h2 = dict(req_headers)
             h2["Referer"] = ref
             r = _global_session.get(m3u8_url, headers=h2, timeout=timeout, stream=True)
-            if r.status_code in [200, 206]:
-                chunk = next(r.iter_content(1024), b"")
-                if is_valid_m3u8_content(chunk):
-                    return True
+            try:
+                if r.status_code in [200, 206]:
+                    chunk = next(r.iter_content(1024), b"")
+                    if chunk:
+                        get_download_limiter().acquire(len(chunk))
+                    if is_valid_m3u8_content(chunk):
+                        return True
+            finally:
+                r.close()
     except Exception:
         pass
 
@@ -159,8 +223,12 @@ def check_m3u8_accessible(m3u8_url, headers=None, timeout=3.0):
         for imp in ["chrome124", "safari15_5"]:
             try:
                 r = curl_requests.get(m3u8_url, headers=req_headers, impersonate=imp, timeout=timeout)
-                if r.status_code in [200, 206] and is_valid_m3u8_content(r.content[:1024]):
-                    return True
+                if r.status_code in [200, 206]:
+                    data = r.content
+                    if data:
+                        get_download_limiter().acquire(len(data))
+                    if is_valid_m3u8_content(data[:1024]):
+                        return True
             except Exception:
                 pass
     except Exception:
