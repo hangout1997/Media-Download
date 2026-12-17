@@ -6,6 +6,33 @@ import re
 
 from core.http_client import resolve_effective_quality
 
+MISSAV_IMPERSONATES = ["chrome136", "chrome133a", "safari184", "chrome142", "chrome131"]
+MISSAV_BASE_HEADERS = {
+    "Accept-Language": "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+}
+
+
+def fetch_missav_page(url, timeout=15):
+    """使用 curl_cffi 模擬最新瀏覽器 TLS 指紋抓取 MissAV 頁面，回傳 (response, impersonate)。"""
+    from curl_cffi import requests as curl_requests
+
+    last_err = None
+    for imp in MISSAV_IMPERSONATES:
+        try:
+            res = curl_requests.get(
+                url,
+                headers=MISSAV_BASE_HEADERS,
+                impersonate=imp,
+                timeout=timeout,
+            )
+            if res.status_code == 200:
+                return res, imp
+            last_err = f"HTTP Error {res.status_code}"
+        except Exception as e:
+            last_err = str(e)
+
+    raise ValueError(f"HTTP 請求失敗 ({last_err})")
+
 
 def extract_packer_blocks(html):
     """擷取 HTML 中所有 Dean Edwards Packer `eval(function(p,a,c,k,e,d)...)` 區塊。"""
@@ -70,39 +97,19 @@ def parse_missav(url, pref_quality="720p"):
     """解析 MissAV 頁面並依畫質偏好擷取主從 m3u8 與預抓內容。"""
     from curl_cffi import requests as curl_requests
 
-    headers = {
-        "User-Agent": (
+    try:
+        response, used_imp = fetch_missav_page(url, timeout=15)
+    except ValueError as e:
+        raise ValueError(f"MissAV 解析失敗: {e}")
+
+    ua = None
+    if getattr(response, "request", None) and getattr(response.request, "headers", None):
+        ua = response.request.headers.get("User-Agent")
+    if not ua:
+        ua = (
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-        ),
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
-        "Accept-Language": "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
-        "Sec-Ch-Ua": '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
-        "Sec-Ch-Ua-Mobile": "?0",
-        "Sec-Ch-Ua-Platform": '"macOS"',
-        "Sec-Fetch-Dest": "document",
-        "Sec-Fetch-Mode": "navigate",
-        "Sec-Fetch-Site": "none",
-        "Sec-Fetch-User": "?1",
-        "Upgrade-Insecure-Requests": "1",
-    }
-    impersonates = ["chrome124", "chrome120", "chrome110", "safari15_5"]
-    response = None
-    last_err = None
-
-    for imp in impersonates:
-        try:
-            res = curl_requests.get(url, headers=headers, impersonate=imp, timeout=15)
-            if res.status_code == 200:
-                response = res
-                break
-            else:
-                last_err = f"HTTP Error {res.status_code}"
-        except Exception as e:
-            last_err = str(e)
-
-    if not response:
-        raise ValueError(f"MissAV 解析失敗: HTTP 請求失敗 ({last_err})")
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+        )
 
     try:
         # 1. 提取標題
@@ -187,16 +194,17 @@ def parse_missav(url, pref_quality="720p"):
             raise ValueError("無法在 MissAV 頁面中找到有效的 m3u8 串流網址")
 
         # 嘗試直接獲取 m3u8 選單內容，免去後續重複請求
+        m3u8_headers = {
+            "Referer": url,
+            "Origin": "https://missav.ai",
+            "User-Agent": ua,
+        }
         m3u8_text = None
         try:
             r_m3u8 = curl_requests.get(
                 m3u8_url,
-                headers={
-                    "Referer": url,
-                    "Origin": "https://missav.ai",
-                    "User-Agent": headers["User-Agent"],
-                },
-                impersonate="chrome124",
+                headers=m3u8_headers,
+                impersonate=used_imp,
                 timeout=15,
             )
             if r_m3u8.status_code == 200 and r_m3u8.text:
@@ -211,11 +219,7 @@ def parse_missav(url, pref_quality="720p"):
                 "title": title,
                 "ext": "mp4",
                 "type": "video",
-                "headers": {
-                    "Referer": url,
-                    "Origin": "https://missav.ai",
-                    "User-Agent": headers["User-Agent"],
-                },
+                "headers": m3u8_headers,
                 "m3u8_content": m3u8_text,
                 "backup_urls": backup_m3u8s,
             }

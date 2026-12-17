@@ -8,27 +8,7 @@ import re
 from typing import Callable
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit
 
-DEFAULT_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-    ),
-    "Accept": (
-        "text/html,application/xhtml+xml,application/xml;q=0.9,"
-        "image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"
-    ),
-    "Accept-Language": "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
-    "Sec-Ch-Ua": '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
-    "Sec-Ch-Ua-Mobile": "?0",
-    "Sec-Ch-Ua-Platform": '"macOS"',
-    "Sec-Fetch-Dest": "document",
-    "Sec-Fetch-Mode": "navigate",
-    "Sec-Fetch-Site": "none",
-    "Sec-Fetch-User": "?1",
-    "Upgrade-Insecure-Requests": "1",
-}
-
-IMPERSONATES = ["chrome124", "chrome120", "chrome110", "safari15_5"]
+from parsers.missav import fetch_missav_page
 
 _EXCLUDED_PATH_SEGMENTS = {
     "search",
@@ -137,24 +117,11 @@ _NON_VIDEO_CODE_PATTERN = re.compile(r"^(?:dm|page|p)-?\d+$")
 
 def fetch_missav_search_html(url: str) -> str:
     """使用 curl_cffi 模擬瀏覽器指紋抓取 MissAV 搜尋頁 HTML。"""
-    from curl_cffi import requests as curl_requests
-
-    last_err = None
-    for imp in IMPERSONATES:
-        try:
-            res = curl_requests.get(
-                url,
-                headers=DEFAULT_HEADERS,
-                impersonate=imp,
-                timeout=15,
-            )
-            if res.status_code == 200:
-                return res.text
-            last_err = f"HTTP Error {res.status_code}"
-        except Exception as e:
-            last_err = str(e)
-
-    raise ValueError(f"MissAV 搜尋頁抓取失敗: HTTP 請求失敗 ({last_err})")
+    try:
+        res, _ = fetch_missav_page(url, timeout=15)
+        return res.text
+    except ValueError as e:
+        raise ValueError(f"MissAV 搜尋頁抓取失敗: {e}")
 
 
 def build_search_page_url(search_url: str, page: int) -> str:

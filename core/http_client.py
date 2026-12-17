@@ -220,7 +220,7 @@ def check_m3u8_accessible(m3u8_url, headers=None, timeout=3.0):
     try:
         from curl_cffi import requests as curl_requests
 
-        for imp in ["chrome124", "safari15_5"]:
+        for imp in ["chrome136", "chrome133a", "safari184", "chrome124"]:
             try:
                 r = curl_requests.get(m3u8_url, headers=req_headers, impersonate=imp, timeout=timeout)
                 if r.status_code in [200, 206]:
