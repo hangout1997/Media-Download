@@ -66,3 +66,42 @@ class TestColabCliLifecycle(unittest.TestCase):
             for call in mock_subprocess_run.call_args_list
         )
         self.assertTrue(stop_called)
+
+    @patch("services.colab_cli_service.find_colab_bin", return_value="/usr/local/bin/colab")
+    @patch("subprocess.run")
+    def test_stop_all_active_colab_sessions_cleans_tracked_sessions(self, mock_subprocess_run, mock_find):
+        from services import colab_cli_service
+
+        mock_subprocess_run.return_value = MagicMock(returncode=0, stdout="OK", stderr="")
+        colab_cli_service._register_active_session("media_dl_test01")
+        colab_cli_service._register_active_session("media_dl_test02")
+
+        stopped = colab_cli_service.stop_all_active_colab_sessions()
+        self.assertEqual(sorted(stopped), ["media_dl_test01", "media_dl_test02"])
+        self.assertEqual(len(colab_cli_service._ACTIVE_SESSIONS), 0)
+
+    @patch("services.colab_cli_service.find_colab_bin", return_value="/usr/local/bin/colab")
+    @patch("os.path.exists", return_value=True)
+    @patch("services.colab_cli_service._build_code_bundle")
+    @patch("subprocess.run")
+    def test_run_media_task_new_base_exception_stops_and_reraises(self, mock_subprocess_run, mock_bundle, mock_exists, mock_find):
+        from services import colab_cli_service
+
+        mock_subprocess_run.side_effect = [
+            KeyboardInterrupt("interrupted"),
+            MagicMock(returncode=0, stdout="OK", stderr=""),
+        ]
+
+        with self.assertRaises(KeyboardInterrupt):
+            run_media_task_via_colab_cli(
+                urls=["https://youtube.com/watch?v=test"],
+                resolved_map={},
+                token_path="/dummy/token.json",
+            )
+
+        stop_called = any(
+            isinstance(call.args[0], list) and "stop" in call.args[0]
+            for call in mock_subprocess_run.call_args_list
+        )
+        self.assertTrue(stop_called)
+        self.assertEqual(len(colab_cli_service._ACTIVE_SESSIONS), 0)

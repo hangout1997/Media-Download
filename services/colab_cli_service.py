@@ -5,6 +5,7 @@ Google Colab CLI Headless 派發服務
 在 Colab 雲端執行下載並透過 Google Drive API 直存至目標資料夾，完成後自動關機釋放算力。
 """
 
+import atexit
 import json
 import os
 import pwd
@@ -13,11 +14,59 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import threading
 import uuid
 
 from core.macos_utils import BASE_DIR
 
 EVENT_PREFIX = "@@COLAB_EVENT@@"
+
+_ACTIVE_SESSIONS_LOCK = threading.Lock()
+_ACTIVE_SESSIONS = set()
+_ATEXIT_REGISTERED = False
+
+
+def _register_active_session(session_name):
+    global _ATEXIT_REGISTERED
+    with _ACTIVE_SESSIONS_LOCK:
+        _ACTIVE_SESSIONS.add(session_name)
+        if not _ATEXIT_REGISTERED:
+            atexit.register(stop_all_active_colab_sessions)
+            _ATEXIT_REGISTERED = True
+
+
+def _unregister_active_session(session_name):
+    with _ACTIVE_SESSIONS_LOCK:
+        _ACTIVE_SESSIONS.discard(session_name)
+
+
+def stop_all_active_colab_sessions():
+    """在行程結束或異常中斷時，強制關閉所有尚未釋放的 Media Download Colab VM。"""
+    with _ACTIVE_SESSIONS_LOCK:
+        targets = sorted(_ACTIVE_SESSIONS)
+    if not targets:
+        return []
+    colab_bin = find_colab_bin()
+    if not colab_bin:
+        return []
+    stopped = []
+    for sname in targets:
+        try:
+            res = subprocess.run(
+                [colab_bin, "stop", "-s", sname],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                env=_colab_env(),
+            )
+            if res.returncode == 0:
+                stopped.append(sname)
+        except Exception:
+            pass
+        finally:
+            with _ACTIVE_SESSIONS_LOCK:
+                _ACTIVE_SESSIONS.discard(sname)
+    return stopped
 
 
 def _real_home():
@@ -586,6 +635,7 @@ def run_media_task_via_colab_cli(
                 if gpu:
                     new_cmd.extend(["--gpu", gpu])
                 _emit_prog(f"啟動 Colab 雲端主機 ({session_name})...", 0.03, 0.0, f"執行: {' '.join(new_cmd)}")
+                _register_active_session(session_name)
                 try:
                     res_new = subprocess.run(new_cmd, capture_output=True, text=True, timeout=180, env=_colab_env())
                 except subprocess.TimeoutExpired:
@@ -606,6 +656,18 @@ def run_media_task_via_colab_cli(
                         "blocked_by_ip": False,
                         "tried_ips": tried_ips,
                     }
+                except BaseException:
+                    try:
+                        subprocess.run(
+                            [colab_bin, "stop", "-s", session_name],
+                            capture_output=True,
+                            text=True,
+                            timeout=30,
+                            env=_colab_env(),
+                        )
+                    except Exception:
+                        pass
+                    raise
                 if res_new.returncode != 0:
                     err_msg = (res_new.stderr or res_new.stdout or "").strip()
                     return {
@@ -720,6 +782,7 @@ def run_media_task_via_colab_cli(
                         )
                     except Exception:
                         pass
+                _unregister_active_session(session_name)
 
             if ip_blocked_ev is not None:
                 if attempt < max_retries:
