@@ -589,6 +589,16 @@ def run_media_task_via_colab_cli(
                 try:
                     res_new = subprocess.run(new_cmd, capture_output=True, text=True, timeout=180, env=_colab_env())
                 except subprocess.TimeoutExpired:
+                    try:
+                        subprocess.run(
+                            [colab_bin, "stop", "-s", session_name],
+                            capture_output=True,
+                            text=True,
+                            timeout=30,
+                            env=_colab_env(),
+                        )
+                    except Exception:
+                        pass
                     return {
                         "status": "failed",
                         "log": "啟動 Colab VM 超時",
